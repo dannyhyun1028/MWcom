@@ -73,6 +73,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         final GestureDescription gesture;
         final String tag; // 같은 태그 중복 방지 (이동/사격 반복)
         final boolean dropKeyFocus; // 키 제스처: 주입 동안 키 캡처 창 포커스를 내림
+        final java.util.List<String> tags = new java.util.ArrayList<>();
 
         QueuedGesture(GestureDescription gesture, String tag) {
             this(gesture, tag, false);
@@ -82,13 +83,16 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             this.gesture = gesture;
             this.tag = tag;
             this.dropKeyFocus = dropKeyFocus;
+            if (tag != null) {
+                tags.add(tag);
+            }
         }
     }
 
     private final ArrayDeque<QueuedGesture> keyQueue = new ArrayDeque<>();
     private QueuedGesture pendingFire; // 사격 반복 (최신 1개만)
     private boolean aimReady;          // 누적된 조준 델타 실행 대기 중
-    private String runningTag;         // 지금 실행 중인 제스처 태그
+    private final Set<String> runningTags = new HashSet<>(); // 실행 중 태그들
     private boolean dispatching;
     private int gestureGeneration;     // 워치독/콜백 세대 구분 (늦은 콜백 무시)
     private boolean lastWasKeyGesture; // 키/조준 번갈아 실행해 시점 끊김 방지
@@ -147,11 +151,11 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 return;
             }
             // 포커스를 잠깐 내리는 동안 키 UP을 놓쳐도 이동이 영원히
-            // 이어지지 않게, 900ms 넘게 신호가 없는 누른 키는 해제합니다.
+            // 이어지지 않게, 1500ms 넘게 신호가 없는 누른 키는 해제합니다.
             long nowMs = System.currentTimeMillis();
             heldKeys.removeIf(code -> {
                 Long seen = heldKeySeenAt.get(code);
-                return seen == null || nowMs - seen > 900;
+                return seen == null || nowMs - seen > 1500;
             });
             performHeldActions();
             // v0.7: 반복 간격 50ms. A/D 긴 누름(300ms)이 끝나면 50ms 안에
@@ -750,7 +754,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     /** 키 제스처(이동/무기/클릭 등)를 최우선 큐에 넣습니다. 같은 태그는 중복 방지. */
     private void enqueueKey(GestureDescription gesture, String tag, boolean dropKeyFocus) {
         if (tag != null) {
-            if (tag.equals(runningTag)) {
+            if (runningTags.contains(tag)) {
                 return;
             }
             for (QueuedGesture q : keyQueue) {
@@ -791,7 +795,12 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 tag = q.tag;
             }
         }
-        return new QueuedGesture(builder.build(), tag, drop);
+        QueuedGesture merged = new QueuedGesture(builder.build(), tag, drop);
+        merged.tags.clear();
+        for (QueuedGesture q : batch) {
+            merged.tags.addAll(q.tags);
+        }
+        return merged;
     }
 
     private void pumpQueue() {
@@ -839,7 +848,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         lastWasKeyGesture = !"aim".equals(next.tag) && !"fireRepeat".equals(next.tag);
         final QueuedGesture current = next;
         dispatching = true;
-        runningTag = current.tag;
+        runningTags.clear();
+        runningTags.addAll(current.tags);
         final int generation = ++gestureGeneration;
         // 전체화면 오버레이가 주입 터치를 자기 자신이 받아버리는 문제(v0.4 실기기 확인)를
         // 피하기 위해, 주입 직전에 오버레이/버튼을 터치 불가로 바꾸고
@@ -854,7 +864,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         long settleMs;
         if (current.dropKeyFocus) {
-            settleMs = 30; // 게임으로 포커스가 넘어갈 시간
+            settleMs = 40; // 게임으로 포커스가 넘어갈 시간
         } else if (passAlreadyOn) {
             settleMs = 0; // 이미 투과 상태면 대기 없이 바로 실행
         } else {
@@ -888,10 +898,6 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             }
             if (!ok) {
                 finishGesture(generation, current.tag, "✗실패");
-            } else if (current.dropKeyFocus) {
-                // v0.26: 제스처를 쏜 직후 포커스를 되돌려 포인터 캡처가
-                // 풀리는 시간을 줄입니다. (커서 밀림 방지)
-                setKeyWindowFocusable(true);
             }
         }, settleMs);
         // 워치독: 콜백이 끝내 안 오면 큐가 영원히 막히지 않게 강제 복구합니다.
@@ -913,7 +919,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         setKeyWindowFocusable(true);
         dispatching = false;
         lastGestureFinishAt = System.currentTimeMillis();
-        runningTag = null;
+        runningTags.clear();
         if ("✗취소".equals(resultSuffix) || "✗실패".equals(resultSuffix)
                 || "✗시간초과".equals(resultSuffix)) {
             aimStroke = null; // 취소된 연속 드래그는 다음 움직임에서 재시작
