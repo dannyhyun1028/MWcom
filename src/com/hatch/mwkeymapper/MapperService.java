@@ -894,7 +894,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (!aimFlushScheduled) {
             aimFlushScheduled = true;
             // v0.14: 플러시 간격 16ms -> 8ms (시점 끊김 개선)
-            handler.postDelayed(this::flushAim, 8);
+            handler.postDelayed(this::flushAim, 4);
         }
     }
 
@@ -1000,12 +1000,10 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 finishAimSegment(generation, stroke, starting, false);
             }
         };
-        if (starting) {
-            setTouchPassThrough(true);
-            handler.postDelayed(dispatch, 15);
-        } else {
-            dispatch.run();
-        }
+        // v0.18: 연속 구간도 오버레이가 삼키므로 모든 구간을 투과
+        // 상태로 쏩니다. 구간 사이에는 투과를 풀어 마우스를 캡처합니다.
+        setTouchPassThrough(true);
+        handler.postDelayed(dispatch, 10);
         // 워치독: 콜백이 안 오면 드래그 상태를 강제 정리합니다.
         handler.postDelayed(() -> {
             if (generation == aimSegmentGeneration && aimSegmentRunning) {
@@ -1023,9 +1021,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         aimSegmentGeneration++;
         aimSegmentRunning = false;
-        if (starting) {
-            setTouchPassThrough(false);
-        }
+        setTouchPassThrough(false);
         lastGestureFinishAt = System.currentTimeMillis();
         if (!completed || state != State.PLAY) {
             aimStroke = null;
@@ -1121,7 +1117,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             }
         } else if (button == MotionEvent.BUTTON_SECONDARY && down) {
             showInputLabel("우클릭");
-            tapPoint("binoculars", false);
+            tapPoint("binoculars", true);
         }
     }
 
