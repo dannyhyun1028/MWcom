@@ -427,7 +427,7 @@ public class OverlayView extends FrameLayout {
             float dx = x - lastHoverX;
             float dy = y - lastHoverY;
             // 화면 반대편으로 순간이동한 값은 버림
-            if (Math.abs(dx) < 300f && Math.abs(dy) < 300f && (dx != 0f || dy != 0f)) {
+            if (Math.abs(dx) < 800f && Math.abs(dy) < 800f && (dx != 0f || dy != 0f)) {
                 listener.onMouseMove(dx, dy);
             }
         }
