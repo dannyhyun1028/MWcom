@@ -108,6 +108,18 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private float aimDx;
     private float aimDy;
     private boolean aimFlushScheduled;
+    // v0.17 연속 드래그 조준: 손가락을 붙인 채 마우스 이동만큼 이어 붙입니다.
+    private GestureDescription.StrokeDescription aimStroke;
+    private float aimFingerX;
+    private float aimFingerY;
+    private boolean aimSegmentRunning;
+    private boolean aimEndPending;
+    private int aimSegmentGeneration;
+    private final Runnable aimIdleEndRunnable = () -> {
+        if (!aimSegmentRunning && Math.hypot(aimDx, aimDy) < 1.5) {
+            endAimStroke();
+        }
+    };
 
     private Config.PointDef dragPoint;
 
@@ -236,6 +248,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             return;
         }
         state = newState;
+        endAimStroke();
         clearAllHeld();
         keyQueue.clear();
         pendingFire = null;
@@ -702,20 +715,24 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             }
             return;
         }
-        QueuedGesture next = null;
-        // v0.14: 키 제스처가 조준을 연달아 막지 않게 번갈아 실행합니다.
-        // (W/A/D를 누른 채 시점을 돌릴 때 끊김이 심했던 원인)
-        if (aimReady && lastWasKeyGesture) {
-            next = buildAimGesture();
+        if (aimSegmentRunning) {
+            return; // 조준 구간 콜백이 다시 pump 합니다
+        }
+        // 키 제스처가 조준을 연달아 막지 않게 번갈아 실행합니다.
+        if (aimReady && (lastWasKeyGesture || keyQueue.isEmpty())) {
             aimReady = false;
+            if (tryAimSegment()) {
+                lastWasKeyGesture = false;
+                return;
+            }
         }
-        if (next == null) {
-            next = keyQueue.poll();
-        }
+        QueuedGesture next = keyQueue.poll();
         if (next == null && aimReady) {
-            // 조준: 실행 시점에 누적 델타 최신값으로 한 번만 스와이프 (코얼레싱)
-            next = buildAimGesture();
             aimReady = false;
+            if (tryAimSegment()) {
+                lastWasKeyGesture = false;
+                return;
+            }
         }
         if (next == null) {
             next = pendingFire;
@@ -888,64 +905,207 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             aimDy = 0;
             return;
         }
-        // 큐에 스와이프를 쌓지 않고 "실행 대기"만 표시합니다.
-        // 다른 제스처 실행 중이면 그동안 델타가 계속 누적돼 최신값으로 합쳐집니다.
+        // 연속 드래그 중이면 캡처 대기 없이 바로 다음 구간을 이어 붙입니다.
+        if (aimStroke != null && !aimSegmentRunning && !dispatching
+                && keyQueue.isEmpty()) {
+            if (tryAimSegment()) {
+                lastWasKeyGesture = false;
+                return;
+            }
+        }
         aimReady = true;
         pumpQueue();
     }
 
     /**
-     * 누적된 마우스 델타로 조준 스와이프 제스처를 만듭니다.
-     * v0.8 감도 추가 대폭 상향: 기본 감도 4.5 -> 18.0.
-     * 기본값 기준 실효 배율은 작은 움직임 약 49배, 큰 움직임 약 101배로
-     * v0.7(약 12~25배)보다 약 4배 빠릅니다(수십 배 수준).
-     * 과하면 앱 슬라이더(0.1~40.0)로 낮출 수 있습니다.
-     * v0.8: 스와이프 시작점을 화면 정중앙(0.50, 0.50)으로 고정해
-     * 매번 정중앙 기준에서 델타만큼만 이동합니다.
-     * continueStroke 연속 드래그는 패스스루 중 오버레이가 터치 불가라 마우스 캡처가
-     * 끊기고 키 제스처도 막히므로 쓰지 않고, 짧은 스와이프(28ms)로 최적화했습니다.
+     * 누적된 마우스 델타를 화면 이동량으로 바꿉니다. 너무 작으면 null.
+     * 감도는 v0.8 기준(기본값 실효 수십 배)을 유지합니다.
      */
-    private QueuedGesture buildAimGesture() {
+    private float[] computeAimDelta() {
         float rawDx = aimDx;
         float rawDy = aimDy;
-        aimDx = 0;
-        aimDy = 0;
         double len = Math.hypot(rawDx, rawDy);
         if (len < 1.5) {
-            // 너무 작은 움직임은 버리지 않고 다시 누적해 미세 조준이 씹히지 않게
-            aimDx = rawDx;
-            aimDy = rawDy;
-            return null;
+            return null; // 미세 움직임은 버리지 않고 계속 누적
         }
+        aimDx = 0;
+        aimDy = 0;
         float sens = Config.sensitivity(this);
         double accel = 0.85 + 0.90 * Math.min(1.0, len / 70.0);
         double gain = 3.2 * sens * accel;
         float dx = (float) (rawDx * gain * (Config.invertX(this) ? -1f : 1f));
         float dy = (float) (rawDy * gain * (Config.invertY(this) ? -1f : 1f));
         Point s = screenSize();
-        float maxLen = s.x * 0.48f;
+        float maxLen = s.x * 0.30f;
         float outLen = (float) Math.hypot(dx, dy);
         if (outLen > maxLen) {
             dx = dx / outLen * maxLen;
             dy = dy / outLen * maxLen;
         }
-        // 시작점은 항상 화면 정중앙으로 고정 (이전 위치 누적 없음)
-        float cx = s.x * 0.50f;
-        float cy = s.y * 0.50f;
-        Path path = new Path();
-        path.moveTo(clamp(cx, 0, s.x - 1), clamp(cy, 0, s.y - 1));
-        // v0.14: smoothstep 간격의 중간점들로 시작/끝 속도를 부드럽게 해
-        // 스와이프가 이어질 때 계단처럼 튀는 느낌을 줄입니다.
-        for (float t : new float[]{0.25f, 0.5f, 0.75f, 1f}) {
-            float eased = t * t * (3f - 2f * t);
-            path.lineTo(clamp(cx + dx * eased, 0, s.x - 1),
-                    clamp(cy + dy * eased, 0, s.y - 1));
+        return new float[]{dx, dy};
+    }
+
+    /**
+     * v0.17 연속 드래그 조준. 첫 구간만 정중앙에서 시작해 투과 전환을
+     * 기다리고, 이후 구간은 오버레이가 터치 가능한 상태에서도
+     * continueStroke로 바로 이어 붙여 마우스 캡처와 시점 이동이
+     * 동시에 일어나게 합니다. 구간 길이 16ms.
+     */
+    private boolean tryAimSegment() {
+        if (state != State.PLAY || aimSegmentRunning || dispatching) {
+            return false;
         }
-        // v0.15: 스와이프 지속 20ms (12ms는 너무 짧아 게임이 놓칠 수 있음)
-        GestureDescription g = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, 20))
-                .build();
-        return new QueuedGesture(g, "aim");
+        float[] d = computeAimDelta();
+        if (d == null) {
+            return false;
+        }
+        Point s = screenSize();
+        boolean starting = aimStroke == null;
+        float startX = starting ? s.x * 0.50f : aimFingerX;
+        float startY = starting ? s.y * 0.50f : aimFingerY;
+        float endX = clamp(startX + d[0], 0, s.x - 1);
+        float endY = clamp(startY + d[1], 0, s.y - 1);
+        Path path = new Path();
+        path.moveTo(startX, startY);
+        path.lineTo(endX, endY);
+        final GestureDescription.StrokeDescription stroke = starting
+                ? new GestureDescription.StrokeDescription(path, 0, 16, true)
+                : aimStroke.continueStroke(path, 0, 16, true);
+        aimSegmentRunning = true;
+        aimFingerX = endX;
+        aimFingerY = endY;
+        final int generation = ++aimSegmentGeneration;
+        Runnable dispatch = () -> {
+            if (generation != aimSegmentGeneration) {
+                return;
+            }
+            boolean ok;
+            try {
+                ok = dispatchGesture(new GestureDescription.Builder()
+                        .addStroke(stroke).build(), new GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription g) {
+                        finishAimSegment(generation, stroke, starting, true);
+                    }
+
+                    @Override
+                    public void onCancelled(GestureDescription g) {
+                        finishAimSegment(generation, stroke, starting, false);
+                    }
+                }, handler);
+            } catch (Exception e) {
+                ok = false;
+            }
+            if (!ok) {
+                finishAimSegment(generation, stroke, starting, false);
+            }
+        };
+        if (starting) {
+            setTouchPassThrough(true);
+            handler.postDelayed(dispatch, 15);
+        } else {
+            dispatch.run();
+        }
+        // 워치독: 콜백이 안 오면 드래그 상태를 강제 정리합니다.
+        handler.postDelayed(() -> {
+            if (generation == aimSegmentGeneration && aimSegmentRunning) {
+                finishAimSegment(generation, stroke, starting, false);
+            }
+        }, 700);
+        return true;
+    }
+
+    private void finishAimSegment(int generation,
+                                  GestureDescription.StrokeDescription stroke,
+                                  boolean starting, boolean completed) {
+        if (generation != aimSegmentGeneration) {
+            return;
+        }
+        aimSegmentGeneration++;
+        aimSegmentRunning = false;
+        if (starting) {
+            setTouchPassThrough(false);
+        }
+        lastGestureFinishAt = System.currentTimeMillis();
+        if (!completed || state != State.PLAY) {
+            aimStroke = null;
+            aimEndPending = false;
+            pumpQueue();
+            return;
+        }
+        aimStroke = stroke;
+        Point s = screenSize();
+        double fromCenter = Math.hypot(aimFingerX - s.x * 0.50f,
+                aimFingerY - s.y * 0.50f);
+        if (fromCenter > s.x * 0.38f || aimEndPending) {
+            // 정중앙에서 너무 멀어지면 드래그를 끝내고 다음 이동 때
+            // 정중앙에서 새로 시작합니다. (시점은 델타만큼만 움직입니다)
+            aimEndPending = false;
+            endAimStroke();
+            return;
+        }
+        handler.removeCallbacks(aimIdleEndRunnable);
+        handler.postDelayed(aimIdleEndRunnable, 150);
+        if (Math.hypot(aimDx, aimDy) >= 1.5) {
+            aimReady = true;
+        }
+        pumpQueue();
+    }
+
+    /** 연속 드래그를 끝냅니다. 구간 실행 중이면 끝난 뒤 종료합니다. */
+    private void endAimStroke() {
+        handler.removeCallbacks(aimIdleEndRunnable);
+        if (aimStroke == null) {
+            return;
+        }
+        if (aimSegmentRunning) {
+            aimEndPending = true;
+            return;
+        }
+        Path path = new Path();
+        path.moveTo(aimFingerX, aimFingerY);
+        path.lineTo(aimFingerX + 0.1f, aimFingerY);
+        GestureDescription.StrokeDescription ending =
+                aimStroke.continueStroke(path, 0, 10, false);
+        aimStroke = null;
+        aimSegmentRunning = true;
+        final int generation = ++aimSegmentGeneration;
+        boolean ok;
+        try {
+            ok = dispatchGesture(new GestureDescription.Builder()
+                    .addStroke(ending).build(), new GestureResultCallback() {
+                @Override
+                public void onCompleted(GestureDescription g) {
+                    finishAimEnd(generation);
+                }
+
+                @Override
+                public void onCancelled(GestureDescription g) {
+                    finishAimEnd(generation);
+                }
+            }, handler);
+        } catch (Exception e) {
+            ok = false;
+        }
+        if (!ok) {
+            finishAimEnd(generation);
+        }
+        handler.postDelayed(() -> {
+            if (generation == aimSegmentGeneration && aimSegmentRunning) {
+                finishAimEnd(generation);
+            }
+        }, 700);
+    }
+
+    private void finishAimEnd(int generation) {
+        if (generation != aimSegmentGeneration) {
+            return;
+        }
+        aimSegmentGeneration++;
+        aimSegmentRunning = false;
+        aimStroke = null;
+        lastGestureFinishAt = System.currentTimeMillis();
+        pumpQueue();
     }
 
     @Override
