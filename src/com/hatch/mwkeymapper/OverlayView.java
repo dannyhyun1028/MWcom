@@ -5,25 +5,20 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
-import android.text.Editable;
-import android.text.InputType;
-import android.text.TextWatcher;
-import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
-import android.view.View;
-import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.EditText;
 import android.widget.FrameLayout;
 
 /**
  * 전체 화면 투명 오버레이.
  * - 플레이 모드: 마우스 이동/클릭/휠을 받아 서비스로 전달 (터치는 여기서 소비됨)
- * - v0.9: 영문 키가 접근성 onKeyEvent까지 오지 않는 기기 대응으로
- *   오버레이 자체 키 이벤트(dispatchKeyEvent)와, 보이지 않는 EditText에
- *   포커스를 줘서 IME가 확정한 문자를 받는 폴백 경로를 추가했습니다.
+ * - v0.11: 영문 키 캡처는 오버레이 자체가 키 포커스를 가져
+ *   dispatchKeyEvent로 원본 키코드를 직접 받는 방식입니다.
+ *   v0.9/v0.10의 숨은 EditText 문자 폴백은 삼성 키보드 툴바/검색창을
+ *   띄우고 숫자 키까지 막아 제거했습니다. IME 대상 뷰가 없으면
+ *   하단 툴바가 뜨지 않습니다.
  * - 편집 모드: 함선 점과 헬기 점을 한 화면에 표시하고 드래그로 위치 조정.
  *   위쪽 칩(전체/함선/헬기)은 배치할 때 보기 편하라고 거르는 용도일 뿐,
  *   플레이 모드 선택이 아닙니다. 아래쪽에 큰 [▶ 시작하기] [끄기] 버튼 바가 있습니다.
@@ -47,9 +42,6 @@ public class OverlayView extends FrameLayout {
 
         /** 오버레이 창이 직접 받은 키 이벤트. 소비했으면 true. */
         boolean onOverlayKeyEvent(KeyEvent event);
-
-        /** EditText 폴백으로 확정된 문자에 대응하는 키코드와 원래 문자(진단 라벨용). */
-        void onCharInput(int keyCode, char originalChar);
     }
 
     // 편집 화면 점 필터 (플레이 모드 아님)
@@ -72,13 +64,6 @@ public class OverlayView extends FrameLayout {
 
     private Listener listener;
     private boolean editMode;
-
-    // v0.9 문자 캡처 폴백용 보이지 않는 EditText
-    private final EditText keyCapture;
-    private boolean clearingCapture;
-    // v0.10: 직전 텍스트를 자모 단위로 분해한 시퀀스. 조합 갱신(ㅈ->자->잠) 시
-    // 공통 접두사를 제외한 새 자모만 새 키 입력으로 처리해 재실행을 막습니다.
-    private String lastJamoSeq = "";
     private int filter = FILTER_ALL;
 
     private float lastHoverX = -1f;
@@ -102,79 +87,6 @@ public class OverlayView extends FrameLayout {
         setFocusable(true);
         setFocusableInTouchMode(true);
 
-        // 보이지 않는 문자 캡처용 EditText (2x2px, 투명, 터치 불가).
-        // IME가 영문 키를 조합용으로 먼저 소비하더라도, 확정 문자가
-        // 여기로 들어오면 TextWatcher로 잡아 매핑 동작으로 바꿉니다.
-        keyCapture = new EditText(context);
-        keyCapture.setAlpha(0f);
-        keyCapture.setBackground(null);
-        keyCapture.setTextColor(Color.TRANSPARENT);
-        keyCapture.setCursorVisible(false);
-        keyCapture.setPadding(0, 0, 0, 0);
-        keyCapture.setClickable(false);
-        keyCapture.setLongClickable(false);
-        keyCapture.setFocusable(true);
-        keyCapture.setFocusableInTouchMode(true);
-        keyCapture.setSingleLine(true);
-        keyCapture.setInputType(InputType.TYPE_CLASS_TEXT
-                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        keyCapture.setImeOptions(EditorInfo.IME_FLAG_NO_FULLSCREEN
-                | EditorInfo.IME_FLAG_NO_EXTRACT_UI
-                | EditorInfo.IME_ACTION_NONE);
-        // 포커스를 받아도 소프트 키보드가 뜨지 않게 합니다.
-        keyCapture.setShowSoftInputOnFocus(false);
-        keyCapture.addTextChangedListener(new TextWatcher() {
-            @Override
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
-            }
-
-            @Override
-            public void onTextChanged(CharSequence s, int start, int before, int count) {
-            }
-
-            @Override
-            public void afterTextChanged(Editable editable) {
-                if (clearingCapture || editable == null) {
-                    return;
-                }
-                String text = editable.toString();
-                // v0.10: 한글 모드에서는 W가 ㅈ로, 이어서 모음이 붙으면
-                // 자/잠처럼 조합 음절로 갱신됩니다. 즉시 비우면 조합이
-                // 깨지므로, 텍스트를 자모 시퀀스로 분해해 직전과 비교하고
-                // 새로 추가된 자모만 키 입력으로 전달합니다.
-                // 예) ㅈ -> 자 : 추가 자모 ㅏ(미매핑)라 W 재실행 없음
-                //     자 -> 잠 : 추가 자모 ㅁ -> A 실행
-                String seq = toJamoSeq(text);
-                int common = 0;
-                int maxCommon = Math.min(seq.length(), lastJamoSeq.length());
-                while (common < maxCommon
-                        && seq.charAt(common) == lastJamoSeq.charAt(common)) {
-                    common++;
-                }
-                String added = seq.substring(common);
-                lastJamoSeq = seq;
-                if (listener != null) {
-                    for (int i = 0; i < added.length(); i++) {
-                        char original = added.charAt(i);
-                        int code = charToKeyCode(original);
-                        if (code != KeyEvent.KEYCODE_UNKNOWN) {
-                            listener.onCharInput(code, original);
-                        }
-                    }
-                }
-                // 텍스트가 무한히 쌓이지 않게 길어지면 한 번 비웁니다.
-                // 비우는 순간 조합이 초기화될 수 있어 충분히 길 때만 합니다.
-                if (text.length() >= 24) {
-                    clearingCapture = true;
-                    editable.clear();
-                    clearingCapture = false;
-                    lastJamoSeq = "";
-                }
-            }
-        });
-        LayoutParams captureParams = new LayoutParams(2, 2);
-        captureParams.gravity = Gravity.TOP | Gravity.START;
-        addView(keyCapture, captureParams);
         dotPaint.setStyle(Paint.Style.FILL);
         ringPaint.setColor(Color.WHITE);
         ringPaint.setStyle(Paint.Style.STROKE);
@@ -198,30 +110,59 @@ public class OverlayView extends FrameLayout {
         this.listener = listener;
     }
 
-    /** PLAY 중 키/문자 캡처를 위해 EditText에 포커스를 줍니다. 소프트 키보드는 띄우지 않습니다. */
+    /**
+     * PLAY 중 오버레이 자체에 키 포커스를 줍니다. IME 대상 뷰가 없으므로
+     * 삼성 키보드 툴바/검색창이 뜨지 않고, 하드웨어 키는 원본 키코드로
+     * dispatchKeyEvent에 직접 전달될 것으로 기대합니다.
+     */
     public void requestKeyFocus() {
         post(() -> {
-            keyCapture.requestFocus();
-            try {
-                InputMethodManager imm = (InputMethodManager)
-                        getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-                if (imm != null) {
-                    imm.hideSoftInputFromWindow(keyCapture.getWindowToken(), 0);
-                }
-            } catch (Exception ignored) {
-            }
+            requestFocus();
+            hideSoftInput();
         });
     }
 
+    /** PLAY 종료/편집 전환 시 포커스 해제 + 소프트 키보드/툴바 확실히 내리기. */
     public void clearKeyFocus() {
-        keyCapture.clearFocus();
         clearFocus();
+        hideSoftInput();
+    }
+
+    private void hideSoftInput() {
+        try {
+            InputMethodManager imm = (InputMethodManager)
+                    getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && getWindowToken() != null) {
+                imm.hideSoftInputFromWindow(getWindowToken(), 0);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    protected void onFocusChanged(boolean gainFocus, int direction,
+                                  android.graphics.Rect previouslyFocusedRect) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
+        // PLAY 중(편집 아님) 포커스를 잃으면 다시 요청해 키 캡처를 유지합니다.
+        // 편집 전환 시에는 setEditMode(true)가 먼저 호출되므로 재요청하지 않습니다.
+        if (!gainFocus && !editMode) {
+            post(this::requestKeyFocus);
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        // 게임 전면 전환 등으로 창 포커스가 돌아오면 뷰 포커스도 다시 잡습니다.
+        if (hasWindowFocus && !editMode && !hasFocus()) {
+            requestKeyFocus();
+        }
     }
 
     /**
      * 오버레이 창이 직접 받는 키 이벤트 경로.
-     * 매핑 키는 서비스가 소비하고, 나머지는 EditText로 넘겨
-     * IME 확정 문자 폴백이 동작할 수 있게 합니다.
+     * 매핑 키는 서비스가 소비합니다. IME로 넘길 뷰가 없으므로
+     * 미매핑 키도 여기서 끝납니다(게임 창으로 새지 않음).
      */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
@@ -232,11 +173,12 @@ public class OverlayView extends FrameLayout {
     }
 
     /**
-     * 확정 문자 -> 매핑 키코드. 매핑 대상이 아니면 KEYCODE_UNKNOWN.
-     * v0.10: 키보드가 한글 모드면 영문 키가 두벌식 자모로 들어오므로
-     * (W=ㅈ, A=ㅁ 등) 한글 자모도 같은 키로 매핑합니다. 쌍자모 포함.
+     * 문자 -> 매핑 키코드. 매핑 대상이 아니면 KEYCODE_UNKNOWN.
+     * v0.11: 문자 폴백은 제거했지만, dispatchKeyEvent로 온 KeyEvent의
+     * unicodeChar가 한글 자모(ㅈ 등)로 오는 경우를 대비해 유지합니다.
+     * 두벌식 자모와 쌍자모를 같은 영문 키로 매핑합니다.
      */
-    private static int charToKeyCode(char c) {
+    public static int charToKeyCode(char c) {
         switch (Character.toLowerCase(c)) {
             case 'q': case 'ㅂ': case 'ㅃ': return KeyEvent.KEYCODE_Q;
             case 'w': case 'ㅈ': case 'ㅉ': return KeyEvent.KEYCODE_W;
@@ -276,39 +218,6 @@ public class OverlayView extends FrameLayout {
         }
     }
 
-    // 한글 음절 분해용 자모 표 (호환 자모 U+3131 블록)
-    private static final String JAMO_INITIAL =
-            "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
-    private static final String[] JAMO_MEDIAL = {
-            "ㅏ", "ㅐ", "ㅑ", "ㅒ", "ㅓ", "ㅔ", "ㅕ", "ㅖ", "ㅗ", "ㅗㅏ",
-            "ㅗㅐ", "ㅗㅣ", "ㅛ", "ㅜ", "ㅜㅓ", "ㅜㅔ", "ㅜㅣ", "ㅠ", "ㅡ", "ㅡㅣ", "ㅣ"
-    };
-    private static final String[] JAMO_FINAL = {
-            "", "ㄱ", "ㄲ", "ㄱㅅ", "ㄴ", "ㄴㅈ", "ㄴㅎ", "ㄷ", "ㄹ", "ㄹㄱ",
-            "ㄹㅁ", "ㄹㅂ", "ㄹㅅ", "ㄹㅌ", "ㄹㅍ", "ㄹㅎ", "ㅁ", "ㅂ", "ㅂㅅ", "ㅅ",
-            "ㅆ", "ㅇ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ"
-    };
-
-    /**
-     * 텍스트를 자모 단위 시퀀스로 분해합니다. 한글 음절은 초성/중성/종성으로,
-     * 겹모음/겹받침은 구성 자모로 풀어 조합 갱신 전후를 비교할 수 있게 합니다.
-     * 그 외 문자(영문/숫자/공백 등)는 그대로 둡니다.
-     */
-    private static String toJamoSeq(String text) {
-        StringBuilder out = new StringBuilder(text.length() * 2);
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c >= 0xAC00 && c <= 0xD7A3) {
-                int idx = c - 0xAC00;
-                out.append(JAMO_INITIAL.charAt(idx / 588));
-                out.append(JAMO_MEDIAL[(idx % 588) / 28]);
-                out.append(JAMO_FINAL[idx % 28]);
-            } else {
-                out.append(c);
-            }
-        }
-        return out.toString();
-    }
 
     public void setEditMode(boolean editMode) {
         this.editMode = editMode;

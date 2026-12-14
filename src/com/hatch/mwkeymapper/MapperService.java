@@ -20,7 +20,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -47,34 +46,13 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private boolean mouseFireHeld;
     private boolean spaceFireHeld;
 
-    // v0.9 영문 키 캡처 3경로: 접근성 onKeyEvent / 오버레이 dispatchKeyEvent /
-    // EditText 확정 문자. heldKeys는 물리 키(접근성+오버레이)와 문자 경로의 합집합.
-    private final Set<Integer> physicalHeldKeys = new HashSet<>();
-    private final Set<Integer> charHeldKeys = new HashSet<>();
-    private final Map<Integer, Long> charHeldExpiry = new HashMap<>();
-    // 같은 키가 여러 경로로 중복 도착하면 80ms 안에서는 1회만 실행
+    // v0.11 키 캡처 2경로: 접근성 onKeyEvent + 오버레이 dispatchKeyEvent.
+    // v0.9/v0.10의 EditText 문자 폴백은 삼성 키보드 툴바를 띄우고 숫자 키까지
+    // 막아 제거했습니다. IME 대상 뷰가 없어 하단 툴바가 뜨지 않습니다.
+    // 같은 키가 두 경로로 중복 도착하면 60ms 안에서는 1회만 실행합니다.
+    // (길게 누름 반복은 repeatCount>0 경로로 따로 처리돼 막히지 않습니다.)
     private final Map<Integer, Long> lastAcceptedDownAt = new HashMap<>();
     private long lastToggleAt;
-    private final Runnable charReleaseRunnable = new Runnable() {
-        @Override
-        public void run() {
-            long now = System.currentTimeMillis();
-            List<Integer> expired = new ArrayList<>();
-            for (Map.Entry<Integer, Long> e : charHeldExpiry.entrySet()) {
-                if (e.getValue() <= now) {
-                    expired.add(e.getKey());
-                }
-            }
-            for (int code : expired) {
-                charHeldExpiry.remove(code);
-                charHeldKeys.remove(code);
-                refreshHeldUnion(code);
-            }
-            if (!charHeldKeys.isEmpty()) {
-                handler.postDelayed(this, 100);
-            }
-        }
-    };
 
     // 제스처 큐 (v0.6 우선순위 구조):
     // 키 제스처(이동/무기 등) > 마우스 조준 > 사격 반복 순으로 실행해
@@ -178,6 +156,9 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             } catch (Exception ignored) {
             }
             overlay.refresh();
+            if (state == State.PLAY) {
+                overlay.requestKeyFocus();
+            }
         }
     }
 
@@ -185,23 +166,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         return state;
     }
 
-    /** 물리 키/문자 경로 중 하나라도 눌린 상태면 heldKeys에 유지합니다. */
-    private void refreshHeldUnion(int code) {
-        if (physicalHeldKeys.contains(code) || charHeldKeys.contains(code)) {
-            heldKeys.add(code);
-        } else {
-            heldKeys.remove(code);
-            if (code == KeyEvent.KEYCODE_SPACE) {
-                spaceFireHeld = false;
-            }
-        }
-    }
-
     private void clearAllHeld() {
         heldKeys.clear();
-        physicalHeldKeys.clear();
-        charHeldKeys.clear();
-        charHeldExpiry.clear();
         mouseFireHeld = false;
         spaceFireHeld = false;
     }
@@ -263,7 +229,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         ensureOverlay();
         overlay.setEditMode(newState == State.EDIT);
-        // PLAY에서는 오버레이를 포커스 가능하게(키/문자 캡처), EDIT에서는 포커스 불가로.
+        // PLAY에서는 오버레이를 포커스 가능하게(키 캡처), EDIT에서는 포커스 불가로.
         try {
             windowManager.updateViewLayout(overlay, overlayParams());
         } catch (Exception ignored) {
@@ -277,15 +243,17 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             bringGameToFront();
             // 게임이 전면으로 온 뒤에도 오버레이가 키 포커스를 갖도록 재요청
             overlay.requestKeyFocus();
-            handler.postDelayed(() -> {
-                if (state == State.PLAY && overlay != null && windowManager != null) {
-                    try {
-                        windowManager.updateViewLayout(overlay, overlayParams());
-                    } catch (Exception ignored) {
+            for (long delay : new long[]{300, 900}) {
+                handler.postDelayed(() -> {
+                    if (state == State.PLAY && overlay != null && windowManager != null) {
+                        try {
+                            windowManager.updateViewLayout(overlay, overlayParams());
+                        } catch (Exception ignored) {
+                        }
+                        overlay.requestKeyFocus();
                     }
-                    overlay.requestKeyFocus();
-                }
-            }, 300);
+                }, delay);
+            }
         } else {
             overlay.clearKeyFocus();
         }
@@ -320,8 +288,9 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     }
 
     private WindowManager.LayoutParams overlayParams() {
-        // v0.9: PLAY 중에는 오버레이가 키 포커스를 받아 영문 키/확정 문자를
-        // 캡처합니다. EDIT/OFF에서는 포커스 불가로 편집 터치와 충돌하지 않습니다.
+        // v0.11: PLAY 중에는 오버레이 자체가 키 포커스를 받아 하드웨어 키를
+        // 원본 키코드로 직접 캡처합니다. IME 대상 뷰가 없어 삼성 키보드
+        // 툴바/검색창이 뜨지 않습니다. EDIT/OFF에서는 포커스 불가입니다.
         int flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
         if (state != State.PLAY) {
@@ -337,7 +306,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 flags,
                 PixelFormat.TRANSLUCENT);
         p.gravity = Gravity.TOP | Gravity.START;
-        // EditText에 포커스가 가도 소프트 키보드가 게임 화면에 뜨지 않게
+        // 소프트 키보드/툴바가 게임 화면에 뜨지 않게
         p.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
                 | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
         return p;
@@ -830,52 +799,20 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         return handleKeyEventInternal(event, "접근성");
     }
 
-    /** v0.9 오버레이 창이 직접 받은 키 이벤트 경로. */
+    /** 오버레이 창이 직접 받은 키 이벤트 경로. */
     @Override
     public boolean onOverlayKeyEvent(KeyEvent event) {
         return handleKeyEventInternal(event, "오버레이");
     }
 
     /**
-     * v0.9 EditText 확정 문자 폴백 경로.
-     * 키 떼기를 감지할 수 없으므로 마지막 문자 후 180ms 무입력이면 held를 해제합니다.
-     * 길게 누르면 문자 반복이 held를 계속 갱신해 이동 반복이 이어집니다.
-     */
-    @Override
-    public void onCharInput(int code, char originalChar) {
-        if (state != State.PLAY || !isMappedKey(code)) {
-            return;
-        }
-        long now = System.currentTimeMillis();
-        Long expiry = charHeldExpiry.get(code);
-        boolean wasHeld = charHeldKeys.contains(code) && expiry != null && expiry > now;
-        charHeldKeys.add(code);
-        charHeldExpiry.put(code, now + 180);
-        refreshHeldUnion(code);
-        handler.removeCallbacks(charReleaseRunnable);
-        handler.postDelayed(charReleaseRunnable, 200);
-        if (wasHeld) {
-            return; // 길게 누름 문자 반복: held 갱신만, 재실행 방지 (E 토글 등)
-        }
-        Long last = lastAcceptedDownAt.get(code);
-        if (last != null && now - last < 80) {
-            return; // 다른 경로로 이미 실행됨
-        }
-        lastAcceptedDownAt.put(code, now);
-        // 진단: 한글 자모로 들어온 경우 원래 문자와 매핑 결과를 같이 표시
-        // (예: ㅈ→W·문자). 영문/숫자는 기존처럼 W·문자.
-        if (originalChar >= 0x3131 && originalChar <= 0x318E) {
-            showInputLabel(originalChar + "→" + keyDisplayName(code) + "·문자");
-        } else {
-            showInputLabel(keyDisplayName(code) + "·문자");
-        }
-        performKeyPress(code);
-    }
-
-    /**
      * 접근성/오버레이 두 키 경로 공통 처리.
-     * 같은 키가 80ms 안에 중복 도착하면 1회만 실행합니다.
-     * 길게 누름 반복(repeatCount>0)은 held 유지용으로만 쓰고 재실행하지 않습니다.
+     * 같은 키가 60ms 안에 두 경로로 중복 도착하면 1회만 실행합니다.
+     * 길게 누름 반복(repeatCount>0)은 held 유지용으로만 쓰고 재실행하지
+     * 않으므로, 숫자 키를 길게 눌러도 무장 탭이 반복 실행되지 않고
+     * 짧게 연타하면(60ms 이상 간격) 매번 실행됩니다.
+     * 키코드가 매핑 대상이 아니어도 unicodeChar가 한글 자모(ㅈ 등)로 오면
+     * 두벌식 기준으로 같은 영문 키로 매핑합니다.
      */
     private boolean handleKeyEventInternal(KeyEvent event, String source) {
         int code = event.getKeyCode();
@@ -901,9 +838,25 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             return false;
         }
 
+        // unicodeChar 자모 폴백: 키코드로 못 잡은 경우에만 적용합니다.
+        char unicodeChar = 0;
+        if (!isMappedKey(code)) {
+            int uni = event.getUnicodeChar(event.getMetaState())
+                    & 0x7FFFFFFF; // 결합 악센트 플래그 제거
+            if (uni > 0 && uni <= 0xFFFF) {
+                int mappedCode = OverlayView.charToKeyCode((char) uni);
+                if (mappedCode != KeyEvent.KEYCODE_UNKNOWN && isMappedKey(mappedCode)) {
+                    unicodeChar = (char) uni;
+                    code = mappedCode;
+                }
+            }
+        }
+
         if (up) {
-            physicalHeldKeys.remove(code);
-            refreshHeldUnion(code);
+            heldKeys.remove(code);
+            if (code == KeyEvent.KEYCODE_SPACE) {
+                spaceFireHeld = false;
+            }
             return isMappedKey(code);
         }
         if (!down) {
@@ -912,21 +865,23 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         boolean mapped = isMappedKey(code);
         if (event.getRepeatCount() > 0) {
             if (mapped) {
-                physicalHeldKeys.add(code);
-                refreshHeldUnion(code);
+                heldKeys.add(code);
             }
             return mapped;
         }
         long now = System.currentTimeMillis();
         Long last = lastAcceptedDownAt.get(code);
-        boolean duplicate = last != null && now - last < 80;
+        boolean duplicate = last != null && now - last < 60;
         if (mapped) {
-            physicalHeldKeys.add(code);
-            refreshHeldUnion(code);
+            heldKeys.add(code);
         }
         if (!duplicate) {
-            // 진단: 어느 경로로 왔는지 라벨에 표시 (예: W·오버레이, W·문자)
-            showInputLabel(keyDisplayName(code) + "·" + source);
+            // 진단: 어느 경로로 왔는지 라벨에 표시 (예: W·오버레이, ㅈ→W·접근성)
+            if (unicodeChar >= 0x3131 && unicodeChar <= 0x318E) {
+                showInputLabel(unicodeChar + "→" + keyDisplayName(code) + "·" + source);
+            } else {
+                showInputLabel(keyDisplayName(code) + "·" + source);
+            }
             if (mapped) {
                 lastAcceptedDownAt.put(code, now);
                 performKeyPress(code);
