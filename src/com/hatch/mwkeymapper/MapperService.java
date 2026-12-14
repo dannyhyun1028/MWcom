@@ -48,8 +48,6 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private State state = State.OFF;
 
     private final Set<Integer> heldKeys = new HashSet<>();
-    // v0.25: A/D 선회는 한 번 누르면 계속 누른 상태로 고정(토글)됩니다.
-    private final Set<Integer> latchedRudder = new HashSet<>();
     private final Map<Integer, Long> heldKeySeenAt = new HashMap<>();
     private boolean mouseFireHeld;
     private boolean spaceFireHeld;
@@ -225,7 +223,6 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     }
 
     private void clearAllHeld() {
-        latchedRudder.clear();
         heldKeys.clear();
         heldKeySeenAt.clear();
         mouseFireHeld = false;
@@ -377,11 +374,9 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     }
 
     private WindowManager.LayoutParams floatingButtonParams() {
+        // v0.28: 종료 버튼은 제스처 중에도 항상 눌리게 투과시키지 않습니다.
         int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
-        if (touchPassThrough) {
-            flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        }
         WindowManager.LayoutParams p = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -620,7 +615,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         floatingButton = new TextView(this);
         floatingButton.setTextColor(0xFFFFFFFF);
-        floatingButton.setPadding(30, 14, 30, 14);
+        floatingButton.setPadding(44, 22, 44, 22);
         floatingButton.setTextSize(15f);
         floatingButton.setTypeface(null, android.graphics.Typeface.BOLD);
         floatingButton.setOnClickListener(v -> {
@@ -1492,20 +1487,6 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 break;
             case KeyEvent.KEYCODE_A:
             case KeyEvent.KEYCODE_D:
-                if (!heli) {
-                    // 한 번 누르면 선회 고정, 다시 누르면 해제,
-                    // 반대쪽을 누르면 그쪽으로 전환
-                    if (latchedRudder.contains(code)) {
-                        latchedRudder.remove(code);
-                    } else {
-                        latchedRudder.clear();
-                        latchedRudder.add(code);
-                    }
-                    showInputLabel(keyDisplayName(code)
-                            + (latchedRudder.contains(code) ? " 선회 고정" : " 선회 해제"));
-                }
-                performMovementOnce();
-                break;
             case KeyEvent.KEYCODE_W:
             case KeyEvent.KEYCODE_S:
                 performMovementOnce();
@@ -1530,8 +1511,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             }
         }
         if (heldKeys.contains(KeyEvent.KEYCODE_W) || heldKeys.contains(KeyEvent.KEYCODE_A)
-                || heldKeys.contains(KeyEvent.KEYCODE_S) || heldKeys.contains(KeyEvent.KEYCODE_D)
-                || !latchedRudder.isEmpty()) {
+                || heldKeys.contains(KeyEvent.KEYCODE_S) || heldKeys.contains(KeyEvent.KEYCODE_D)) {
             performMovementOnce();
         }
     }
@@ -1541,14 +1521,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (!heli) {
             if (heldKeys.contains(KeyEvent.KEYCODE_W)) tapThrottle(true);
             if (heldKeys.contains(KeyEvent.KEYCODE_S)) tapThrottle(false);
-            if (heldKeys.contains(KeyEvent.KEYCODE_A)
-                    || latchedRudder.contains(KeyEvent.KEYCODE_A)) {
-                tapPointLong("rudderLeft");
-            }
-            if (heldKeys.contains(KeyEvent.KEYCODE_D)
-                    || latchedRudder.contains(KeyEvent.KEYCODE_D)) {
-                tapPointLong("rudderRight");
-            }
+            if (heldKeys.contains(KeyEvent.KEYCODE_A)) tapPointLong("rudderLeft");
+            if (heldKeys.contains(KeyEvent.KEYCODE_D)) tapPointLong("rudderRight");
             return;
         }
         // 헬기: 조이스틱 중심에서 방향으로 스와이프 (대각선 지원)
