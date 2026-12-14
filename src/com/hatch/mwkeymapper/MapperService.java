@@ -14,6 +14,7 @@ import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.View;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.widget.TextView;
@@ -39,6 +40,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WindowManager windowManager;
     private OverlayView overlay;
+    private View keyWindow;
     private TextView floatingButton;
     private State state = State.OFF;
 
@@ -46,9 +48,11 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private boolean mouseFireHeld;
     private boolean spaceFireHeld;
 
-    // v0.11 키 캡처 2경로: 접근성 onKeyEvent + 오버레이 dispatchKeyEvent.
-    // v0.9/v0.10의 EditText 문자 폴백은 삼성 키보드 툴바를 띄우고 숫자 키까지
-    // 막아 제거했습니다. IME 대상 뷰가 없어 하단 툴바가 뜨지 않습니다.
+    // v0.12 키 캡처 2경로: 접근성 onKeyEvent + 전용 키 캡처 창 dispatchKeyEvent.
+    // v0.11은 전체화면 오버레이 자체가 포커스를 가져 영문/숫자 키 표시는 됐지만
+    // 주입 제스처가 게임에 적용되지 않았습니다(숫자까지 회귀). 그래서 전체화면
+    // 오버레이는 포커스 불가로 되돌리고(v0.8까지 무장이 동작하던 경로), 키 캡처는
+    // 터치 투과인 2px 전용 창이 따로 맡습니다. IME 대상 뷰가 없어 툴바도 없습니다.
     // 같은 키가 두 경로로 중복 도착하면 60ms 안에서는 1회만 실행합니다.
     // (길게 누름 반복은 repeatCount>0 경로로 따로 처리돼 막히지 않습니다.)
     private final Map<Integer, Long> lastAcceptedDownAt = new HashMap<>();
@@ -74,6 +78,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private boolean aimReady;          // 누적된 조준 델타 실행 대기 중
     private String runningTag;         // 지금 실행 중인 제스처 태그
     private boolean dispatching;
+    private int gestureGeneration;     // 워치독/콜백 세대 구분 (늦은 콜백 무시)
 
     // 제스처 주입 동안 오버레이/버튼이 주입 터치를 가로채지 않도록
     // 일시적으로 FLAG_NOT_TOUCHABLE로 바꿉니다. (v0.5 핵심 수정)
@@ -81,8 +86,10 @@ public class MapperService extends AccessibilityService implements OverlayView.L
 
     // 입력 진단: PLAY 중 마지막으로 받은 입력을 MW 버튼 라벨에 잠깐 표시
     private String lastInputLabel;
+    private String lastInputBase; // 제스처 결과(✓/취소/실패)를 붙일 원본 라벨
     private final Runnable clearInputLabelRunnable = () -> {
         lastInputLabel = null;
+        lastInputBase = null;
         updateFloatingLabel();
     };
 
@@ -140,6 +147,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     @Override
     public void onDestroy() {
         setStateInternal(State.OFF, true);
+        removeKeyWindow();
         removeFloatingButton();
         if (instance == this) {
             instance = null;
@@ -156,9 +164,10 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             } catch (Exception ignored) {
             }
             overlay.refresh();
-            if (state == State.PLAY) {
-                overlay.requestKeyFocus();
-            }
+        }
+        if (state == State.PLAY) {
+            ensureKeyWindow();
+            requestKeyWindowFocus();
         }
     }
 
@@ -220,6 +229,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
 
         if (newState == State.OFF) {
             removeOverlay();
+            removeKeyWindow();
             ensureFloatingButton();
             updateFloatingLabel();
             if (!silent) {
@@ -229,7 +239,6 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         ensureOverlay();
         overlay.setEditMode(newState == State.EDIT);
-        // PLAY에서는 오버레이를 포커스 가능하게(키 캡처), EDIT에서는 포커스 불가로.
         try {
             windowManager.updateViewLayout(overlay, overlayParams());
         } catch (Exception ignored) {
@@ -241,21 +250,21 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             removeFloatingButton();
             ensureFloatingButton();
             bringGameToFront();
-            // 게임이 전면으로 온 뒤에도 오버레이가 키 포커스를 갖도록 재요청
-            overlay.requestKeyFocus();
+            // 키 캡처 전용 창(터치 투과)이 키 포커스를 갖도록 하고,
+            // 게임 전면 전환 뒤에도 포커스가 유지되게 재요청합니다.
+            ensureKeyWindow();
+            requestKeyWindowFocus();
             for (long delay : new long[]{300, 900}) {
                 handler.postDelayed(() -> {
-                    if (state == State.PLAY && overlay != null && windowManager != null) {
-                        try {
-                            windowManager.updateViewLayout(overlay, overlayParams());
-                        } catch (Exception ignored) {
-                        }
-                        overlay.requestKeyFocus();
+                    if (state == State.PLAY) {
+                        ensureKeyWindow();
+                        requestKeyWindowFocus();
                     }
                 }, delay);
             }
         } else {
-            overlay.clearKeyFocus();
+            // 편집 중에는 키 캡처 창을 내려 게임/다른 앱이 키를 받게 합니다.
+            removeKeyWindow();
         }
         updateFloatingLabel();
         if (newState == State.PLAY) {
@@ -288,14 +297,12 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     }
 
     private WindowManager.LayoutParams overlayParams() {
-        // v0.11: PLAY 중에는 오버레이 자체가 키 포커스를 받아 하드웨어 키를
-        // 원본 키코드로 직접 캡처합니다. IME 대상 뷰가 없어 삼성 키보드
-        // 툴바/검색창이 뜨지 않습니다. EDIT/OFF에서는 포커스 불가입니다.
+        // v0.12: 전체화면 오버레이는 항상 포커스 불가입니다. v0.11에서 이 창이
+        // 포커스를 가지자 키 표시는 됐지만 주입 제스처가 게임에 적용되지
+        // 않았습니다. 키 캡처는 터치 투과 전용 창(keyWindow)이 맡습니다.
         int flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
-        if (state != State.PLAY) {
-            flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-        }
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
         if (touchPassThrough) {
             flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         }
@@ -327,6 +334,97 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         p.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         p.y = 8;
         return p;
+    }
+
+    /**
+     * 키 캡처 전용 창: 화면 구석 2x2px, 항상 터치 투과(NOT_TOUCHABLE)라
+     * 주입 제스처와 마우스 입력을 막지 않으면서 키 포커스만 가집니다.
+     * IME 대상 뷰가 없어 삼성 키보드 툴바/검색창이 뜨지 않습니다.
+     */
+    private WindowManager.LayoutParams keyWindowParams() {
+        int flags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                2, 2,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                flags,
+                PixelFormat.TRANSLUCENT);
+        p.gravity = Gravity.TOP | Gravity.START;
+        p.x = 0;
+        p.y = 0;
+        p.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
+        return p;
+    }
+
+    private class KeyCaptureView extends View {
+        KeyCaptureView() {
+            super(MapperService.this);
+            setFocusable(true);
+            setFocusableInTouchMode(true);
+        }
+
+        @Override
+        public boolean dispatchKeyEvent(KeyEvent event) {
+            if (handleKeyEventInternal(event, "오버레이")) {
+                return true;
+            }
+            return super.dispatchKeyEvent(event);
+        }
+
+        @Override
+        public void onWindowFocusChanged(boolean hasWindowFocus) {
+            super.onWindowFocusChanged(hasWindowFocus);
+            if (hasWindowFocus && state == State.PLAY && !hasFocus()) {
+                requestFocus();
+            }
+        }
+    }
+
+    private void ensureKeyWindow() {
+        if (windowManager == null) {
+            windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        }
+        if (keyWindow != null || windowManager == null) {
+            return;
+        }
+        keyWindow = new KeyCaptureView();
+        try {
+            windowManager.addView(keyWindow, keyWindowParams());
+        } catch (Exception ignored) {
+            keyWindow = null;
+        }
+    }
+
+    private void requestKeyWindowFocus() {
+        if (keyWindow == null) {
+            return;
+        }
+        keyWindow.post(() -> {
+            if (keyWindow != null && state == State.PLAY) {
+                keyWindow.requestFocus();
+                try {
+                    android.view.inputmethod.InputMethodManager imm =
+                            (android.view.inputmethod.InputMethodManager)
+                                    getSystemService(INPUT_METHOD_SERVICE);
+                    if (imm != null && keyWindow.getWindowToken() != null) {
+                        imm.hideSoftInputFromWindow(keyWindow.getWindowToken(), 0);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    private void removeKeyWindow() {
+        if (keyWindow != null && windowManager != null) {
+            try {
+                windowManager.removeView(keyWindow);
+            } catch (Exception ignored) {
+            }
+        }
+        keyWindow = null;
     }
 
     /**
@@ -442,7 +540,24 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (state != State.PLAY) {
             return;
         }
+        lastInputBase = label;
         lastInputLabel = label;
+        updateFloatingLabel();
+        handler.removeCallbacks(clearInputLabelRunnable);
+        handler.postDelayed(clearInputLabelRunnable, 1500);
+    }
+
+    /**
+     * 키 제스처 실행 결과를 라벨 뒤에 붙입니다. 예: "1·오버레이 ✓".
+     * ✓인데 게임이 안 움직이면 점 위치 문제, 취소/실패면 주입 자체 문제로
+     * 바로 구분할 수 있습니다. 조준/사격 반복은 스팸 방지를 위해 제외합니다.
+     */
+    private void showGestureResult(String tag, String suffix) {
+        if (state != State.PLAY || lastInputBase == null
+                || "aim".equals(tag) || "fireRepeat".equals(tag)) {
+            return;
+        }
+        lastInputLabel = lastInputBase + " " + suffix;
         updateFloatingLabel();
         handler.removeCallbacks(clearInputLabelRunnable);
         handler.postDelayed(clearInputLabelRunnable, 1500);
@@ -468,7 +583,6 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             return;
         }
         if (overlay != null) {
-            overlay.clearKeyFocus();
             try {
                 windowManager.removeView(overlay);
             } catch (Exception ignored) {
@@ -537,17 +651,22 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         final QueuedGesture current = next;
         dispatching = true;
         runningTag = current.tag;
+        final int generation = ++gestureGeneration;
         // 전체화면 오버레이가 주입 터치를 자기 자신이 받아버리는 문제(v0.4 실기기 확인)를
         // 피하기 위해, 주입 직전에 오버레이/버튼을 터치 불가로 바꾸고
         // 레이아웃이 반영될 시간을 준 뒤 제스처를 실행합니다.
-        // v0.6: 지연 30ms -> 10ms로 줄여 조준 반응을 개선 (패스스루 방식 자체는 유지).
+        // v0.12: 키 제스처는 반영 대기를 45ms로 늘려 패스스루가 확실히 적용된 뒤
+        // 쏘고, 조준/사격 반복은 반응을 위해 10ms를 유지합니다.
+        // 키 캡처 창은 항상 터치 투과라 여기서 건드리지 않습니다.
         setTouchPassThrough(true);
+        long settleMs = ("aim".equals(current.tag) || "fireRepeat".equals(current.tag))
+                ? 10 : 45;
         handler.postDelayed(() -> {
+            if (generation != gestureGeneration) {
+                return; // 워치독이 이미 정리한 제스처
+            }
             if (state == State.OFF) {
-                setTouchPassThrough(false);
-                dispatching = false;
-                runningTag = null;
-                pumpQueue();
+                finishGesture(generation, current.tag, null);
                 return;
             }
             boolean ok;
@@ -555,30 +674,41 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 ok = dispatchGesture(current.gesture, new GestureResultCallback() {
                     @Override
                     public void onCompleted(GestureDescription gestureDescription) {
-                        setTouchPassThrough(false);
-                        dispatching = false;
-                        runningTag = null;
-                        pumpQueue();
+                        finishGesture(generation, current.tag, "✓");
                     }
 
                     @Override
                     public void onCancelled(GestureDescription gestureDescription) {
-                        setTouchPassThrough(false);
-                        dispatching = false;
-                        runningTag = null;
-                        pumpQueue();
+                        finishGesture(generation, current.tag, "✗취소");
                     }
                 }, handler);
             } catch (Exception e) {
                 ok = false;
             }
             if (!ok) {
-                setTouchPassThrough(false);
-                dispatching = false;
-                runningTag = null;
-                pumpQueue();
+                finishGesture(generation, current.tag, "✗실패");
             }
-        }, 10);
+        }, settleMs);
+        // 워치독: 콜백이 끝내 안 오면 큐가 영원히 막히지 않게 강제 복구합니다.
+        handler.postDelayed(() -> {
+            if (generation == gestureGeneration && dispatching) {
+                finishGesture(generation, current.tag, "✗시간초과");
+            }
+        }, settleMs + 1200);
+    }
+
+    private void finishGesture(int generation, String tag, String resultSuffix) {
+        if (generation != gestureGeneration) {
+            return; // 이미 정리된 제스처의 늦은 콜백
+        }
+        gestureGeneration++;
+        setTouchPassThrough(false);
+        dispatching = false;
+        runningTag = null;
+        if (resultSuffix != null) {
+            showGestureResult(tag, resultSuffix);
+        }
+        pumpQueue();
     }
 
     private GestureDescription tapGesture(float nx, float ny, long durationMs) {

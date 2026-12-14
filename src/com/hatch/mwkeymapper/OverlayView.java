@@ -84,8 +84,10 @@ public class OverlayView extends FrameLayout {
         super(context);
         // FrameLayout은 기본적으로 onDraw를 건너뛰므로 명시적으로 켭니다.
         setWillNotDraw(false);
-        setFocusable(true);
-        setFocusableInTouchMode(true);
+        // v0.12: 전체화면 오버레이는 포커스를 갖지 않습니다. 키 캡처는
+        // MapperService의 터치 투과 전용 창이 맡습니다.
+        setFocusable(false);
+        setFocusableInTouchMode(false);
 
         dotPaint.setStyle(Paint.Style.FILL);
         ringPaint.setColor(Color.WHITE);
@@ -139,25 +141,8 @@ public class OverlayView extends FrameLayout {
         }
     }
 
-    @Override
-    protected void onFocusChanged(boolean gainFocus, int direction,
-                                  android.graphics.Rect previouslyFocusedRect) {
-        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
-        // PLAY 중(편집 아님) 포커스를 잃으면 다시 요청해 키 캡처를 유지합니다.
-        // 편집 전환 시에는 setEditMode(true)가 먼저 호출되므로 재요청하지 않습니다.
-        if (!gainFocus && !editMode) {
-            post(this::requestKeyFocus);
-        }
-    }
-
-    @Override
-    public void onWindowFocusChanged(boolean hasWindowFocus) {
-        super.onWindowFocusChanged(hasWindowFocus);
-        // 게임 전면 전환 등으로 창 포커스가 돌아오면 뷰 포커스도 다시 잡습니다.
-        if (hasWindowFocus && !editMode && !hasFocus()) {
-            requestKeyFocus();
-        }
-    }
+    // v0.12: 포커스 재요청 루프 제거. 이 창이 포커스를 가지면 주입 제스처가
+    // 게임에 적용되지 않는 회귀가 실기기에서 확인됐습니다.
 
     /**
      * 오버레이 창이 직접 받는 키 이벤트 경로.
