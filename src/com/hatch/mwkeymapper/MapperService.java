@@ -854,7 +854,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         long settleMs;
         if (current.dropKeyFocus) {
-            settleMs = 40; // 게임으로 포커스가 넘어갈 시간
+            settleMs = 30; // 게임으로 포커스가 넘어갈 시간
         } else if (passAlreadyOn) {
             settleMs = 0; // 이미 투과 상태면 대기 없이 바로 실행
         } else {
@@ -888,6 +888,10 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             }
             if (!ok) {
                 finishGesture(generation, current.tag, "✗실패");
+            } else if (current.dropKeyFocus) {
+                // v0.26: 제스처를 쏜 직후 포커스를 되돌려 포인터 캡처가
+                // 풀리는 시간을 줄입니다. (커서 밀림 방지)
+                setKeyWindowFocusable(true);
             }
         }, settleMs);
         // 워치독: 콜백이 끝내 안 오면 큐가 영원히 막히지 않게 강제 복구합니다.
