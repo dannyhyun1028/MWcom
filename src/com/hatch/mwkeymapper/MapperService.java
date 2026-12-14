@@ -831,12 +831,12 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 batch.add(aim);
             }
         }
-        while (batch.size() < 4 && !keyQueue.isEmpty()) {
-            batch.add(keyQueue.poll());
-        }
         if (batch.size() < 4 && pendingFire != null) {
             batch.add(pendingFire);
             pendingFire = null;
+        }
+        while (batch.size() < 4 && !keyQueue.isEmpty()) {
+            batch.add(keyQueue.poll());
         }
         QueuedGesture next = mergeBatch(batch);
         if (next == null) {
@@ -1195,7 +1195,11 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             mouseFireHeld = down;
             if (down) {
                 showInputLabel("좌클릭");
-                tapPoint("fire", false);
+                float[] p = Config.point(this, currentMode(), "fire");
+                QueuedGesture fire = new QueuedGesture(
+                        tapGesture(p[0], p[1], 40), "fire", false);
+                keyQueue.addFirst(fire);
+                pumpQueue();
             }
         } else if (button == MotionEvent.BUTTON_SECONDARY && down) {
             showInputLabel("우클릭");
@@ -1545,8 +1549,10 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         float[] p = Config.point(this, Config.MODE_SHIP, id);
         Point s = screenSize();
         Path path = new Path();
+        // 제자리 경로는 탭으로 처리될 수 있어 버튼 안에서 미세하게 움직입니다.
+        float jitter = (System.currentTimeMillis() / 80) % 2 == 0 ? 3f : -3f;
         path.moveTo(p[0] * s.x, p[1] * s.y);
-        path.lineTo(p[0] * s.x, p[1] * s.y);
+        path.lineTo(p[0] * s.x + jitter, p[1] * s.y);
         GestureDescription.StrokeDescription stroke = rudderStroke == null
                 ? new GestureDescription.StrokeDescription(path, 0, 80, true)
                 : rudderStroke.continueStroke(path, 0, 80, true);
