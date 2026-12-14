@@ -135,6 +135,13 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     // 입력 진단: PLAY 중 마지막으로 받은 입력을 MW 버튼 라벨에 잠깐 표시
     private String lastInputLabel;
     private String lastInputBase; // 제스처 결과(✓/취소/실패)를 붙일 원본 라벨
+    private final Runnable restoreKeyFocusRunnable = () -> {
+        if (state == State.PLAY) {
+            setKeyWindowFocusable(true);
+        }
+    };
+    private String lastFloatingText;
+    private int lastFloatingBackground;
     private final Runnable clearInputLabelRunnable = () -> {
         lastInputLabel = null;
         lastInputBase = null;
@@ -203,7 +210,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             } catch (Exception ignored) {
                 // 한 번의 오류로 반복 루프가 죽지 않게 합니다.
             }
-            handler.postDelayed(this, 50);
+            handler.postDelayed(this, 33);
         }
     };
 
@@ -432,6 +439,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         aimDy = 0;
         aimStroke = null;
         handler.removeCallbacks(aimIdleEndRunnable);
+        handler.removeCallbacks(restoreKeyFocusRunnable);
         lastInputLabel = null;
         handler.removeCallbacks(clearInputLabelRunnable);
         handler.removeCallbacks(repeatRunnable);
@@ -671,7 +679,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             return;
         }
         keyWindow.post(() -> {
-            if (keyWindow != null && state == State.PLAY) {
+            if (keyWindow != null && state == State.PLAY && keyWindowFocusable) {
                 keyWindow.requestFocus();
                 try {
                     android.view.inputmethod.InputMethodManager imm =
@@ -732,18 +740,19 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             return;
         }
         touchPassThrough = passThrough;
+        // PLAY + 마우스 직접 캡처에서는 오버레이가 이미 항상 투과이고
+        // MW 버튼 레이아웃도 투과 여부와 무관합니다. 제스처마다 창
+        // 레이아웃을 다시 적용하면 그 자체가 딜레이와 포커스 흔들림을
+        // 만들므로, 이 상태에서는 레이아웃을 건드리지 않습니다.
+        if (motionCapture && state == State.PLAY) {
+            return;
+        }
         if (windowManager == null) {
             return;
         }
         if (overlay != null) {
             try {
                 windowManager.updateViewLayout(overlay, overlayParams());
-            } catch (Exception ignored) {
-            }
-        }
-        if (floatingButton != null) {
-            try {
-                windowManager.updateViewLayout(floatingButton, floatingButtonParams());
             } catch (Exception ignored) {
             }
         }
@@ -811,22 +820,31 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (floatingButton == null) {
             return;
         }
+        String text;
+        int background;
         switch (state) {
             case PLAY:
-                // 입력 진단: 마지막 입력(W, 좌클릭 등)이 잠깐 같이 표시됩니다.
-                floatingButton.setText("MW " + modeLabel()
+                text = "MW " + modeLabel()
                         + (lastInputLabel != null ? " " + lastInputLabel : "")
-                        + " 끄기");
-                floatingButton.setBackgroundColor(0xCCB91C1C); // 빨강: 누르면 꺼짐
+                        + " 끄기";
+                background = 0xCCB91C1C;
                 break;
             case EDIT:
-                floatingButton.setText("MW 편집중");
-                floatingButton.setBackgroundColor(0xCCD97706); // 주황: 편집 중
+                text = "MW 편집중";
+                background = 0xCCD97706;
                 break;
             default:
-                floatingButton.setText("MW 시작");
-                floatingButton.setBackgroundColor(0xCC15803D); // 초록: 누르면 시작
+                text = "MW 시작";
+                background = 0xCC15803D;
                 break;
+        }
+        if (!text.equals(lastFloatingText)) {
+            lastFloatingText = text;
+            floatingButton.setText(text);
+        }
+        if (background != lastFloatingBackground) {
+            lastFloatingBackground = background;
+            floatingButton.setBackgroundColor(background);
         }
     }
 
@@ -849,7 +867,9 @@ public class MapperService extends AccessibilityService implements OverlayView.L
      */
     private void showGestureResult(String tag, String suffix) {
         if (state != State.PLAY || lastInputBase == null
-                || "aim".equals(tag) || "fireRepeat".equals(tag)) {
+                || "aim".equals(tag) || "fireRepeat".equals(tag)
+                || "rudderLeft".equals(tag) || "rudderRight".equals(tag)
+                || "throttleUp".equals(tag) || "throttleDown".equals(tag)) {
             return;
         }
         lastInputLabel = lastInputBase + " " + suffix;
@@ -960,6 +980,13 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         return merged;
     }
 
+    private void scheduleKeyFocusRestore() {
+        handler.removeCallbacks(restoreKeyFocusRunnable);
+        if (state == State.PLAY && !keyWindowFocusable) {
+            handler.postDelayed(restoreKeyFocusRunnable, 90);
+        }
+    }
+
     private void pumpQueue() {
         if (dispatching) {
             return;
@@ -988,18 +1015,17 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 batch.add(aim);
             }
         }
-        if (batch.size() < 4 && pendingFire != null) {
+        if (batch.size() < 6 && pendingFire != null) {
             batch.add(pendingFire);
             pendingFire = null;
         }
-        while (batch.size() < 4 && !keyQueue.isEmpty()) {
+        while (batch.size() < 6 && !keyQueue.isEmpty()) {
             batch.add(keyQueue.poll());
         }
         QueuedGesture next = mergeBatch(batch);
         if (next == null) {
-            // 실행할 게 없으면 패스스루/포커스를 반드시 복원합니다.
             setTouchPassThrough(false);
-            setKeyWindowFocusable(true);
+            scheduleKeyFocusRestore();
             return;
         }
         lastWasKeyGesture = !"aim".equals(next.tag) && !"fireRepeat".equals(next.tag);
@@ -1016,20 +1042,22 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         // 키 캡처 창은 항상 터치 투과라 여기서 건드리지 않습니다.
         boolean passAlreadyOn = touchPassThrough || motionCapture;
         setTouchPassThrough(true);
+        boolean alreadyYielded = !keyWindowFocusable;
         if (current.dropKeyFocus) {
+            handler.removeCallbacks(restoreKeyFocusRunnable);
             setKeyWindowFocusable(false);
         }
         long settleMs;
-        if (current.dropKeyFocus) {
-            settleMs = 40; // 게임으로 포커스가 넘어갈 시간
-        } else if (passAlreadyOn) {
-            settleMs = 0; // 이미 투과 상태면 대기 없이 바로 실행
+        if (current.dropKeyFocus && !alreadyYielded) {
+            settleMs = 40; // 처음 게임으로 포커스가 넘어갈 시간
+        } else if (passAlreadyOn || alreadyYielded) {
+            // 연속 제스처에서는 포커스를 이미 내린 상태라 매번 40ms를
+            // 다시 기다리지 않습니다.
+            settleMs = 0;
         } else {
-            // v0.15: 5ms는 투과 전환이 반영되기 전에 제스처가 나가
-            // 오버레이가 마우스 제스처를 삼켰습니다(실기기 확인). 15ms로 복원.
             settleMs = 15;
         }
-        handler.postDelayed(() -> {
+        Runnable dispatchRunnable = () -> {
             if (generation != gestureGeneration) {
                 return; // 워치독이 이미 정리한 제스처
             }
@@ -1056,7 +1084,12 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             if (!ok) {
                 finishGesture(generation, current.tag, "✗실패");
             }
-        }, settleMs);
+        };
+        if (settleMs == 0) {
+            dispatchRunnable.run();
+        } else {
+            handler.postDelayed(dispatchRunnable, settleMs);
+        }
         // 워치독: 콜백이 끝내 안 오면 큐가 영원히 막히지 않게 강제 복구합니다.
         handler.postDelayed(() -> {
             if (generation == gestureGeneration && dispatching) {
@@ -1073,7 +1106,6 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         // v0.16: 제스처마다 패스스루를 반드시 풉니다. 유지하면 마우스
         // 캡처가 죽어 시점/클릭이 가끔만 되는 회귀가 실기기에서 확인됐습니다.
         setTouchPassThrough(false);
-        setKeyWindowFocusable(true);
         dispatching = false;
         lastGestureFinishAt = System.currentTimeMillis();
         runningTags.clear();
@@ -1094,6 +1126,9 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             tapPointLong(rudderDirection < 0 ? "rudderLeft" : "rudderRight");
         }
         pumpQueue();
+        if (!dispatching) {
+            scheduleKeyFocusRestore();
+        }
     }
 
     private GestureDescription tapGesture(float nx, float ny, long durationMs) {
@@ -1111,13 +1146,13 @@ public class MapperService extends AccessibilityService implements OverlayView.L
 
     private void tapPoint(String id, boolean dropKeyFocus) {
         float[] p = Config.point(this, currentMode(), id);
-        enqueueKey(tapGesture(p[0], p[1], 40), id, dropKeyFocus);
+        enqueueKey(tapGesture(p[0], p[1], 24), id, dropKeyFocus);
     }
 
-    /** 길게 눌러야 먹는 버튼용 (조타/고도 등). v0.14: 조준을 오래 막지 않게 200ms. */
+    /** 길게 눌러야 먹는 버튼용 (조타/고도 등). v0.39: 100->56ms. */
     private void tapPointLong(String id) {
         float[] p = Config.point(this, currentMode(), id);
-        enqueueKey(tapGesture(p[0], p[1], 100), id);
+        enqueueKey(tapGesture(p[0], p[1], 56), id);
     }
 
     /**
@@ -1130,13 +1165,13 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private void tapThrottle(boolean up) {
         String id = up ? "throttleUp" : "throttleDown";
         float[] p = Config.point(this, Config.MODE_SHIP, id);
-        enqueueKey(tapGesture(p[0], p[1], 40), id);
+        enqueueKey(tapGesture(p[0], p[1], 24), id);
     }
 
     /** 좌클릭/Space를 누르고 있는 동안의 사격 반복 (조준보다 낮은 우선순위). */
     private void tapFireRepeat() {
         float[] p = Config.point(this, currentMode(), "fire");
-        enqueueFireRepeat(tapGesture(p[0], p[1], 50));
+        enqueueFireRepeat(tapGesture(p[0], p[1], 28));
     }
 
     private void swipe(float x1, float y1, float x2, float y2, long durationMs, String tag) {
@@ -1232,9 +1267,12 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         aimDx += dx;
         aimDy += dy;
-        if (!aimFlushScheduled) {
+        if (motionCapture) {
+            aimReady = true;
+            pumpQueue();
+        } else if (!aimFlushScheduled) {
             aimFlushScheduled = true;
-            handler.postDelayed(this::flushAim, motionCapture ? 0 : 8);
+            handler.postDelayed(this::flushAim, 8);
         }
     }
 
@@ -1290,8 +1328,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         path.moveTo(startX, startY);
         path.lineTo(endX, endY);
         GestureDescription.StrokeDescription stroke = aimStroke == null
-                ? new GestureDescription.StrokeDescription(path, 0, 12, true)
-                : aimStroke.continueStroke(path, 0, 12, true);
+                ? new GestureDescription.StrokeDescription(path, 0, 8, true)
+                : aimStroke.continueStroke(path, 0, 8, true);
         aimStroke = stroke;
         aimFingerX = endX;
         aimFingerY = endY;
@@ -1311,7 +1349,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         path.moveTo(aimFingerX, aimFingerY);
         path.lineTo(aimFingerX, aimFingerY);
         GestureDescription.StrokeDescription end =
-                aimStroke.continueStroke(path, 0, 16, false);
+                aimStroke.continueStroke(path, 0, 8, false);
         aimStroke = null;
         handler.removeCallbacks(aimIdleEndRunnable);
         GestureDescription g = new GestureDescription.Builder()
@@ -1361,7 +1399,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 showInputLabel("좌클릭");
                 float[] p = Config.point(this, currentMode(), "fire");
                 QueuedGesture fire = new QueuedGesture(
-                        tapGesture(p[0], p[1], 60), "fire", false);
+                        tapGesture(p[0], p[1], 32), "fire", false);
                 keyQueue.addFirst(fire);
                 pumpQueue();
             }
@@ -1397,8 +1435,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         right.moveTo(cx + from, cy);
         right.lineTo(cx + to, cy);
         GestureDescription g = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(left, 0, 120))
-                .addStroke(new GestureDescription.StrokeDescription(right, 0, 120))
+                .addStroke(new GestureDescription.StrokeDescription(left, 0, 72))
+                .addStroke(new GestureDescription.StrokeDescription(right, 0, 72))
                 .build();
         enqueueKey(g, "wheelZoom", false);
     }
@@ -1615,7 +1653,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         long now = System.currentTimeMillis();
         Long last = lastAcceptedDownAt.get(code);
-        boolean duplicate = last != null && now - last < 60;
+        boolean duplicate = last != null && now - last < 30;
         if (!duplicate && mapped) {
             // 진단: 어느 경로로 왔는지 라벨에 표시 (예: Ctrl+A·오버레이)
             // 볼륨 키 같은 미매핑 키는 라벨을 덮지 않게 표시하지 않습니다.
@@ -1817,6 +1855,6 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         float cx = c[0] * s.x;
         float cy = c[1] * s.y;
         float radius = s.x * 0.075f;
-        swipe(cx, cy, cx + dx * radius, cy + dy * radius, 100, "heliJoystick");
+        swipe(cx, cy, cx + dx * radius, cy + dy * radius, 56, "heliJoystick");
     }
 }
