@@ -122,6 +122,18 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private boolean motionPrimaryDown;
     private boolean motionSecondaryDown;
 
+    // v0.23 연속 드래그 조준 (마우스 직접 캡처로 캡처 끊김 문제 해소)
+    private GestureDescription.StrokeDescription aimStroke;
+    private float aimFingerX;
+    private float aimFingerY;
+    private final Runnable aimIdleEndRunnable = () -> {
+        if (aimStroke != null && !dispatching
+                && Math.hypot(aimDx, aimDy) < 1.5) {
+            endAimStroke();
+            pumpQueue();
+        }
+    };
+
     // 통합 조종 상태: 기본은 함선, E로 헬기 출격/복귀. F2는 상태가 어긋났을 때 수동 보정.
     private String controlState = Config.MODE_SHIP;
 
@@ -254,6 +266,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         aimReady = false;
         aimDx = 0;
         aimDy = 0;
+        aimStroke = null;
+        handler.removeCallbacks(aimIdleEndRunnable);
         lastInputLabel = null;
         handler.removeCallbacks(clearInputLabelRunnable);
         handler.removeCallbacks(repeatRunnable);
@@ -837,6 +851,10 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         dispatching = false;
         lastGestureFinishAt = System.currentTimeMillis();
         runningTag = null;
+        if ("✗취소".equals(resultSuffix) || "✗실패".equals(resultSuffix)
+                || "✗시간초과".equals(resultSuffix)) {
+            aimStroke = null; // 취소된 연속 드래그는 다음 움직임에서 재시작
+        }
         if (resultSuffix != null) {
             showGestureResult(tag, resultSuffix);
         }
@@ -1007,13 +1025,68 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         Point s = screenSize();
         float cx = s.x * 0.50f;
         float cy = s.y * 0.50f;
+        if (!motionCapture) {
+            Path path = new Path();
+            path.moveTo(clamp(cx, 0, s.x - 1), clamp(cy, 0, s.y - 1));
+            path.lineTo(clamp(cx + d[0], 0, s.x - 1), clamp(cy + d[1], 0, s.y - 1));
+            GestureDescription g = new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(path, 0, 16))
+                    .build();
+            return new QueuedGesture(g, "aim");
+        }
+        // v0.23: 손가락을 붙인 채 이어 붙이는 연속 드래그.
+        // 중심에서 너무 멀어지면 떼고 다음 움직임에서 중심부터 다시 시작.
+        if (aimStroke != null
+                && Math.hypot(aimFingerX - cx, aimFingerY - cy) > s.x * 0.38f) {
+            QueuedGesture end = endAimStrokeGesture();
+            aimDx += d[0] / Math.max(1f, Config.sensitivity(this));
+            aimDy += d[1] / Math.max(1f, Config.sensitivity(this));
+            aimReady = true;
+            return end;
+        }
+        float startX = aimStroke == null ? cx : aimFingerX;
+        float startY = aimStroke == null ? cy : aimFingerY;
+        float endX = clamp(startX + d[0], 0, s.x - 1);
+        float endY = clamp(startY + d[1], 0, s.y - 1);
         Path path = new Path();
-        path.moveTo(clamp(cx, 0, s.x - 1), clamp(cy, 0, s.y - 1));
-        path.lineTo(clamp(cx + d[0], 0, s.x - 1), clamp(cy + d[1], 0, s.y - 1));
+        path.moveTo(startX, startY);
+        path.lineTo(endX, endY);
+        GestureDescription.StrokeDescription stroke = aimStroke == null
+                ? new GestureDescription.StrokeDescription(path, 0, 16, true)
+                : aimStroke.continueStroke(path, 0, 16, true);
+        aimStroke = stroke;
+        aimFingerX = endX;
+        aimFingerY = endY;
+        handler.removeCallbacks(aimIdleEndRunnable);
+        handler.postDelayed(aimIdleEndRunnable, 120);
         GestureDescription g = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, 16))
+                .addStroke(stroke)
                 .build();
         return new QueuedGesture(g, "aim");
+    }
+
+    private QueuedGesture endAimStrokeGesture() {
+        if (aimStroke == null) {
+            return null;
+        }
+        Path path = new Path();
+        path.moveTo(aimFingerX, aimFingerY);
+        path.lineTo(aimFingerX, aimFingerY);
+        GestureDescription.StrokeDescription end =
+                aimStroke.continueStroke(path, 0, 16, false);
+        aimStroke = null;
+        handler.removeCallbacks(aimIdleEndRunnable);
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(end)
+                .build();
+        return new QueuedGesture(g, "aim");
+    }
+
+    private void endAimStroke() {
+        QueuedGesture end = endAimStrokeGesture();
+        if (end != null) {
+            keyQueue.addFirst(end);
+        }
     }
 
     private float[] computeAimDelta() {
