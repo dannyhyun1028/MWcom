@@ -115,11 +115,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private boolean aimSegmentRunning;
     private boolean aimEndPending;
     private int aimSegmentGeneration;
-    private final Runnable aimIdleEndRunnable = () -> {
-        if (!aimSegmentRunning && Math.hypot(aimDx, aimDy) < 1.5) {
-            endAimStroke();
-        }
-    };
+    private final Runnable aimIdleEndRunnable = () -> { };
 
     private Config.PointDef dragPoint;
 
@@ -248,7 +244,6 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             return;
         }
         state = newState;
-        endAimStroke();
         clearAllHeld();
         keyQueue.clear();
         pendingFire = null;
@@ -701,38 +696,28 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (dispatching) {
             return;
         }
-        // v0.16: 제스처 사이 8ms는 오버레이를 터치 가능 상태로 둬서
+        // v0.19: 제스처 사이 4ms는 오버레이를 터치 가능 상태로 둬서
         // 마우스 이동/클릭을 캡처할 틈을 만듭니다. 투과를 계속 유지하면
         // 그 동안 마우스 입력이 앱에 닿지 않아 시점/클릭이 죽습니다.
         long sinceFinish = System.currentTimeMillis() - lastGestureFinishAt;
-        if (lastGestureFinishAt > 0 && sinceFinish < 8) {
+        if (lastGestureFinishAt > 0 && sinceFinish < 4) {
             if (!pumpScheduled) {
                 pumpScheduled = true;
                 handler.postDelayed(() -> {
                     pumpScheduled = false;
                     pumpQueue();
-                }, 8 - sinceFinish);
+                }, 4 - sinceFinish);
             }
             return;
         }
-        if (aimSegmentRunning) {
-            return; // 조준 구간 콜백이 다시 pump 합니다
-        }
-        // 키 제스처가 조준을 연달아 막지 않게 번갈아 실행합니다.
-        if (aimReady && (lastWasKeyGesture || keyQueue.isEmpty())) {
+        QueuedGesture next = null;
+        // v0.19: 조준을 키 반복보다 먼저 실행해 시점 딜레이를 줄입니다.
+        if (aimReady) {
+            next = buildAimGesture();
             aimReady = false;
-            if (tryAimSegment()) {
-                lastWasKeyGesture = false;
-                return;
-            }
         }
-        QueuedGesture next = keyQueue.poll();
-        if (next == null && aimReady) {
-            aimReady = false;
-            if (tryAimSegment()) {
-                lastWasKeyGesture = false;
-                return;
-            }
+        if (next == null) {
+            next = keyQueue.poll();
         }
         if (next == null) {
             next = pendingFire;
@@ -762,13 +747,13 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         long settleMs;
         if (current.dropKeyFocus) {
-            settleMs = 60; // 게임으로 포커스가 넘어갈 시간
+            settleMs = 40; // 게임으로 포커스가 넘어갈 시간
         } else if (passAlreadyOn) {
             settleMs = 0; // 이미 투과 상태면 대기 없이 바로 실행
         } else {
             // v0.15: 5ms는 투과 전환이 반영되기 전에 제스처가 나가
             // 오버레이가 마우스 제스처를 삼켰습니다(실기기 확인). 15ms로 복원.
-            settleMs = 15;
+            settleMs = 10;
         }
         handler.postDelayed(() -> {
             if (generation != gestureGeneration) {
@@ -845,7 +830,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     /** 길게 눌러야 먹는 버튼용 (조타/고도 등). v0.14: 조준을 오래 막지 않게 200ms. */
     private void tapPointLong(String id) {
         float[] p = Config.point(this, currentMode(), id);
-        enqueueKey(tapGesture(p[0], p[1], 200), id);
+        enqueueKey(tapGesture(p[0], p[1], 150), id);
     }
 
     /**
@@ -858,7 +843,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private void tapThrottle(boolean up) {
         String id = up ? "throttleUp" : "throttleDown";
         float[] p = Config.point(this, Config.MODE_SHIP, id);
-        enqueueKey(tapGesture(p[0], p[1], 70), id);
+        enqueueKey(tapGesture(p[0], p[1], 50), id);
     }
 
     /** 좌클릭/Space를 누르고 있는 동안의 사격 반복 (조준보다 낮은 우선순위). */
@@ -905,28 +890,39 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             aimDy = 0;
             return;
         }
-        // 연속 드래그 중이면 캡처 대기 없이 바로 다음 구간을 이어 붙입니다.
-        if (aimStroke != null && !aimSegmentRunning && !dispatching
-                && keyQueue.isEmpty()) {
-            if (tryAimSegment()) {
-                lastWasKeyGesture = false;
-                return;
-            }
-        }
         aimReady = true;
         pumpQueue();
     }
 
     /**
-     * 누적된 마우스 델타를 화면 이동량으로 바꿉니다. 너무 작으면 null.
-     * 감도는 v0.8 기준(기본값 실효 수십 배)을 유지합니다.
+     * v0.19: 연속 드래그는 구간 주입 중 마우스 캡처가 끊겨 움직임이
+     * 쌓였다 확 튀는 회귀가 실기기에서 확인돼, 정중앙 시작 스와이프로
+     * 되돌렸습니다. 대신 대기 시간을 전부 줄였습니다:
+     * 플러시 4ms + 캡처 4ms + 투과 전환 10ms + 스와이프 16ms.
      */
+    private QueuedGesture buildAimGesture() {
+        float[] d = computeAimDelta();
+        if (d == null) {
+            return null;
+        }
+        Point s = screenSize();
+        float cx = s.x * 0.50f;
+        float cy = s.y * 0.50f;
+        Path path = new Path();
+        path.moveTo(clamp(cx, 0, s.x - 1), clamp(cy, 0, s.y - 1));
+        path.lineTo(clamp(cx + d[0], 0, s.x - 1), clamp(cy + d[1], 0, s.y - 1));
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 16))
+                .build();
+        return new QueuedGesture(g, "aim");
+    }
+
     private float[] computeAimDelta() {
         float rawDx = aimDx;
         float rawDy = aimDy;
         double len = Math.hypot(rawDx, rawDy);
         if (len < 1.5) {
-            return null; // 미세 움직임은 버리지 않고 계속 누적
+            return null;
         }
         aimDx = 0;
         aimDy = 0;
@@ -936,172 +932,13 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         float dx = (float) (rawDx * gain * (Config.invertX(this) ? -1f : 1f));
         float dy = (float) (rawDy * gain * (Config.invertY(this) ? -1f : 1f));
         Point s = screenSize();
-        float maxLen = s.x * 0.30f;
+        float maxLen = s.x * 0.48f;
         float outLen = (float) Math.hypot(dx, dy);
         if (outLen > maxLen) {
             dx = dx / outLen * maxLen;
             dy = dy / outLen * maxLen;
         }
         return new float[]{dx, dy};
-    }
-
-    /**
-     * v0.17 연속 드래그 조준. 첫 구간만 정중앙에서 시작해 투과 전환을
-     * 기다리고, 이후 구간은 오버레이가 터치 가능한 상태에서도
-     * continueStroke로 바로 이어 붙여 마우스 캡처와 시점 이동이
-     * 동시에 일어나게 합니다. 구간 길이 16ms.
-     */
-    private boolean tryAimSegment() {
-        if (state != State.PLAY || aimSegmentRunning || dispatching) {
-            return false;
-        }
-        float[] d = computeAimDelta();
-        if (d == null) {
-            return false;
-        }
-        Point s = screenSize();
-        boolean starting = aimStroke == null;
-        float startX = starting ? s.x * 0.50f : aimFingerX;
-        float startY = starting ? s.y * 0.50f : aimFingerY;
-        float endX = clamp(startX + d[0], 0, s.x - 1);
-        float endY = clamp(startY + d[1], 0, s.y - 1);
-        Path path = new Path();
-        path.moveTo(startX, startY);
-        path.lineTo(endX, endY);
-        final GestureDescription.StrokeDescription stroke = starting
-                ? new GestureDescription.StrokeDescription(path, 0, 16, true)
-                : aimStroke.continueStroke(path, 0, 16, true);
-        aimSegmentRunning = true;
-        aimFingerX = endX;
-        aimFingerY = endY;
-        final int generation = ++aimSegmentGeneration;
-        Runnable dispatch = () -> {
-            if (generation != aimSegmentGeneration) {
-                return;
-            }
-            boolean ok;
-            try {
-                ok = dispatchGesture(new GestureDescription.Builder()
-                        .addStroke(stroke).build(), new GestureResultCallback() {
-                    @Override
-                    public void onCompleted(GestureDescription g) {
-                        finishAimSegment(generation, stroke, starting, true);
-                    }
-
-                    @Override
-                    public void onCancelled(GestureDescription g) {
-                        finishAimSegment(generation, stroke, starting, false);
-                    }
-                }, handler);
-            } catch (Exception e) {
-                ok = false;
-            }
-            if (!ok) {
-                finishAimSegment(generation, stroke, starting, false);
-            }
-        };
-        // v0.18: 연속 구간도 오버레이가 삼키므로 모든 구간을 투과
-        // 상태로 쏩니다. 구간 사이에는 투과를 풀어 마우스를 캡처합니다.
-        setTouchPassThrough(true);
-        handler.postDelayed(dispatch, 10);
-        // 워치독: 콜백이 안 오면 드래그 상태를 강제 정리합니다.
-        handler.postDelayed(() -> {
-            if (generation == aimSegmentGeneration && aimSegmentRunning) {
-                finishAimSegment(generation, stroke, starting, false);
-            }
-        }, 700);
-        return true;
-    }
-
-    private void finishAimSegment(int generation,
-                                  GestureDescription.StrokeDescription stroke,
-                                  boolean starting, boolean completed) {
-        if (generation != aimSegmentGeneration) {
-            return;
-        }
-        aimSegmentGeneration++;
-        aimSegmentRunning = false;
-        setTouchPassThrough(false);
-        lastGestureFinishAt = System.currentTimeMillis();
-        if (!completed || state != State.PLAY) {
-            aimStroke = null;
-            aimEndPending = false;
-            pumpQueue();
-            return;
-        }
-        aimStroke = stroke;
-        Point s = screenSize();
-        double fromCenter = Math.hypot(aimFingerX - s.x * 0.50f,
-                aimFingerY - s.y * 0.50f);
-        if (fromCenter > s.x * 0.38f || aimEndPending) {
-            // 정중앙에서 너무 멀어지면 드래그를 끝내고 다음 이동 때
-            // 정중앙에서 새로 시작합니다. (시점은 델타만큼만 움직입니다)
-            aimEndPending = false;
-            endAimStroke();
-            return;
-        }
-        handler.removeCallbacks(aimIdleEndRunnable);
-        handler.postDelayed(aimIdleEndRunnable, 150);
-        if (Math.hypot(aimDx, aimDy) >= 1.5) {
-            aimReady = true;
-        }
-        pumpQueue();
-    }
-
-    /** 연속 드래그를 끝냅니다. 구간 실행 중이면 끝난 뒤 종료합니다. */
-    private void endAimStroke() {
-        handler.removeCallbacks(aimIdleEndRunnable);
-        if (aimStroke == null) {
-            return;
-        }
-        if (aimSegmentRunning) {
-            aimEndPending = true;
-            return;
-        }
-        Path path = new Path();
-        path.moveTo(aimFingerX, aimFingerY);
-        path.lineTo(aimFingerX + 0.1f, aimFingerY);
-        GestureDescription.StrokeDescription ending =
-                aimStroke.continueStroke(path, 0, 10, false);
-        aimStroke = null;
-        aimSegmentRunning = true;
-        final int generation = ++aimSegmentGeneration;
-        boolean ok;
-        try {
-            ok = dispatchGesture(new GestureDescription.Builder()
-                    .addStroke(ending).build(), new GestureResultCallback() {
-                @Override
-                public void onCompleted(GestureDescription g) {
-                    finishAimEnd(generation);
-                }
-
-                @Override
-                public void onCancelled(GestureDescription g) {
-                    finishAimEnd(generation);
-                }
-            }, handler);
-        } catch (Exception e) {
-            ok = false;
-        }
-        if (!ok) {
-            finishAimEnd(generation);
-        }
-        handler.postDelayed(() -> {
-            if (generation == aimSegmentGeneration && aimSegmentRunning) {
-                finishAimEnd(generation);
-            }
-        }, 700);
-    }
-
-    private void finishAimEnd(int generation) {
-        if (generation != aimSegmentGeneration) {
-            return;
-        }
-        aimSegmentGeneration++;
-        aimSegmentRunning = false;
-        aimStroke = null;
-        lastGestureFinishAt = System.currentTimeMillis();
-        pumpQueue();
     }
 
     @Override
