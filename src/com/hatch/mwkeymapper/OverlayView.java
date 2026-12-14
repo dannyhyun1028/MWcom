@@ -5,18 +5,30 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.Gravity;
 import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
 
 /**
  * 전체 화면 투명 오버레이.
  * - 플레이 모드: 마우스 이동/클릭/휠을 받아 서비스로 전달 (터치는 여기서 소비됨)
+ * - v0.9: 영문 키가 접근성 onKeyEvent까지 오지 않는 기기 대응으로
+ *   오버레이 자체 키 이벤트(dispatchKeyEvent)와, 보이지 않는 EditText에
+ *   포커스를 줘서 IME가 확정한 문자를 받는 폴백 경로를 추가했습니다.
  * - 편집 모드: 함선 점과 헬기 점을 한 화면에 표시하고 드래그로 위치 조정.
  *   위쪽 칩(전체/함선/헬기)은 배치할 때 보기 편하라고 거르는 용도일 뿐,
  *   플레이 모드 선택이 아닙니다. 아래쪽에 큰 [▶ 시작하기] [끄기] 버튼 바가 있습니다.
  */
-public class OverlayView extends View {
+public class OverlayView extends FrameLayout {
 
     public interface Listener {
         void onMouseMove(float dx, float dy);
@@ -32,6 +44,12 @@ public class OverlayView extends View {
         void onEditStop();
 
         void onEditTestThrottle();
+
+        /** 오버레이 창이 직접 받은 키 이벤트. 소비했으면 true. */
+        boolean onOverlayKeyEvent(KeyEvent event);
+
+        /** EditText 폴백으로 확정된 문자에 대응하는 키코드. */
+        void onCharInput(int keyCode);
     }
 
     // 편집 화면 점 필터 (플레이 모드 아님)
@@ -54,6 +72,10 @@ public class OverlayView extends View {
 
     private Listener listener;
     private boolean editMode;
+
+    // v0.9 문자 캡처 폴백용 보이지 않는 EditText
+    private final EditText keyCapture;
+    private boolean clearingCapture;
     private int filter = FILTER_ALL;
 
     private float lastHoverX = -1f;
@@ -72,7 +94,65 @@ public class OverlayView extends View {
 
     public OverlayView(Context context) {
         super(context);
-        setFocusable(false);
+        // FrameLayout은 기본적으로 onDraw를 건너뛰므로 명시적으로 켭니다.
+        setWillNotDraw(false);
+        setFocusable(true);
+        setFocusableInTouchMode(true);
+
+        // 보이지 않는 문자 캡처용 EditText (2x2px, 투명, 터치 불가).
+        // IME가 영문 키를 조합용으로 먼저 소비하더라도, 확정 문자가
+        // 여기로 들어오면 TextWatcher로 잡아 매핑 동작으로 바꿉니다.
+        keyCapture = new EditText(context);
+        keyCapture.setAlpha(0f);
+        keyCapture.setBackground(null);
+        keyCapture.setTextColor(Color.TRANSPARENT);
+        keyCapture.setCursorVisible(false);
+        keyCapture.setPadding(0, 0, 0, 0);
+        keyCapture.setClickable(false);
+        keyCapture.setLongClickable(false);
+        keyCapture.setFocusable(true);
+        keyCapture.setFocusableInTouchMode(true);
+        keyCapture.setSingleLine(true);
+        keyCapture.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        keyCapture.setImeOptions(EditorInfo.IME_FLAG_NO_FULLSCREEN
+                | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | EditorInfo.IME_ACTION_NONE);
+        // 포커스를 받아도 소프트 키보드가 뜨지 않게 합니다.
+        keyCapture.setShowSoftInputOnFocus(false);
+        keyCapture.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable editable) {
+                if (clearingCapture || editable == null || editable.length() == 0) {
+                    return;
+                }
+                String text = editable.toString();
+                // 조합이 누적되지 않게 즉시 비웁니다.
+                clearingCapture = true;
+                editable.clear();
+                clearingCapture = false;
+                if (listener == null) {
+                    return;
+                }
+                for (int i = 0; i < text.length(); i++) {
+                    int code = charToKeyCode(text.charAt(i));
+                    if (code != KeyEvent.KEYCODE_UNKNOWN) {
+                        listener.onCharInput(code);
+                    }
+                }
+            }
+        });
+        LayoutParams captureParams = new LayoutParams(2, 2);
+        captureParams.gravity = Gravity.TOP | Gravity.START;
+        addView(keyCapture, captureParams);
         dotPaint.setStyle(Paint.Style.FILL);
         ringPaint.setColor(Color.WHITE);
         ringPaint.setStyle(Paint.Style.STROKE);
@@ -94,6 +174,65 @@ public class OverlayView extends View {
 
     public void setListener(Listener listener) {
         this.listener = listener;
+    }
+
+    /** PLAY 중 키/문자 캡처를 위해 EditText에 포커스를 줍니다. 소프트 키보드는 띄우지 않습니다. */
+    public void requestKeyFocus() {
+        post(() -> {
+            keyCapture.requestFocus();
+            try {
+                InputMethodManager imm = (InputMethodManager)
+                        getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.hideSoftInputFromWindow(keyCapture.getWindowToken(), 0);
+                }
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    public void clearKeyFocus() {
+        keyCapture.clearFocus();
+        clearFocus();
+    }
+
+    /**
+     * 오버레이 창이 직접 받는 키 이벤트 경로.
+     * 매핑 키는 서비스가 소비하고, 나머지는 EditText로 넘겨
+     * IME 확정 문자 폴백이 동작할 수 있게 합니다.
+     */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (listener != null && listener.onOverlayKeyEvent(event)) {
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    /** 확정 문자 -> 매핑 키코드. 매핑 대상이 아니면 KEYCODE_UNKNOWN. */
+    private static int charToKeyCode(char c) {
+        switch (Character.toLowerCase(c)) {
+            case 'w': return KeyEvent.KEYCODE_W;
+            case 'a': return KeyEvent.KEYCODE_A;
+            case 's': return KeyEvent.KEYCODE_S;
+            case 'd': return KeyEvent.KEYCODE_D;
+            case 'q': return KeyEvent.KEYCODE_Q;
+            case 'e': return KeyEvent.KEYCODE_E;
+            case 'r': return KeyEvent.KEYCODE_R;
+            case 'f': return KeyEvent.KEYCODE_F;
+            case 'z': return KeyEvent.KEYCODE_Z;
+            case 'x': return KeyEvent.KEYCODE_X;
+            case 'c': return KeyEvent.KEYCODE_C;
+            case ' ': return KeyEvent.KEYCODE_SPACE;
+            case '1': return KeyEvent.KEYCODE_1;
+            case '2': return KeyEvent.KEYCODE_2;
+            case '3': return KeyEvent.KEYCODE_3;
+            case '4': return KeyEvent.KEYCODE_4;
+            case '5': return KeyEvent.KEYCODE_5;
+            case '6': return KeyEvent.KEYCODE_6;
+            case '7': return KeyEvent.KEYCODE_7;
+            default: return KeyEvent.KEYCODE_UNKNOWN;
+        }
     }
 
     public void setEditMode(boolean editMode) {

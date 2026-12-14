@@ -293,7 +293,7 @@ public class MainActivity extends Activity {
 
     private void updateSensText(float value) {
         sensText.setText("마우스 감도: " + String.format("%.2f", value)
-                + "x (v0.8 기본 18.00x, 과하면 낮춰주세요)");
+                + "x (v0.9 기본 18.00x, 과하면 낮춰주세요)");
     }
 
     private boolean isAccessibilityEnabled() {
