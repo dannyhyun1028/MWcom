@@ -349,6 +349,25 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
     }
 
+    /**
+     * Space 조타 취소. 고정 조타뿐 아니라 수동 조타가 걸린 상태도
+     * 즉시 풀고, 대기 중인 조타 탭을 버립니다. A/D를 계속 누르고
+     * 있어도 다시 누르기 전에는 수동 조타가 재개되지 않습니다.
+     */
+    private boolean cancelRudder() {
+        if (rudderDirection == 0) {
+            return false;
+        }
+        latchedRudderDirection = 0;
+        manualRudderDirection = 0;
+        manualRudderSuppressed = true;
+        spaceFireHeld = false;
+        handler.removeCallbacks(manualRudderStopRunnable);
+        updateRudderDirection();
+        removeQueuedRudder();
+        return true;
+    }
+
     private void startPlainRudder(int code) {
         int direction = code == KeyEvent.KEYCODE_A ? -1 : 1;
         latchedRudderDirection = 0;
@@ -1606,6 +1625,10 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 int direction = code == KeyEvent.KEYCODE_A ? -1 : 1;
                 displayName = "Ctrl+" + displayName
                         + (latchedRudderDirection == direction ? " 고정" : " 해제");
+            } else if (code == KeyEvent.KEYCODE_SPACE
+                    && !Config.MODE_HELI.equals(currentMode())
+                    && rudderDirection != 0) {
+                displayName = "Space 조타 취소";
             } else if ((code == KeyEvent.KEYCODE_CTRL_LEFT
                     || code == KeyEvent.KEYCODE_CTRL_RIGHT)
                     && (heldKeys.contains(KeyEvent.KEYCODE_A)
@@ -1693,7 +1716,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             case KeyEvent.KEYCODE_SPACE:
                 if (heli) {
                     tapPoint("flare");
-                } else {
+                } else if (!cancelRudder()) {
+                    // 조타 중이 아닐 때만 기존처럼 Space 사격으로 씁니다.
                     spaceFireHeld = true;
                     tapPoint("fire");
                 }
