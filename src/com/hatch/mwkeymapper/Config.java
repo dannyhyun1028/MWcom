@@ -1,0 +1,190 @@
+package com.hatch.mwkeymapper;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** 좌표/설정 저장. 좌표는 화면 전체 기준 0~1 정규화 값입니다. */
+public final class Config {
+    public static final String MODE_SHIP = "ship";
+    public static final String MODE_HELI = "heli";
+
+    // 점 그룹 (편집 모드 색상 구분)
+    public static final int GROUP_MOVE = 0;   // 이동: 파랑
+    public static final int GROUP_WEAPON = 1; // 무기: 빨강/주황
+    public static final int GROUP_OTHER = 2;  // 기타: 초록
+
+    private static final String PREFS = "mw_keymapper";
+
+    public static final class PointDef {
+        public final String id;
+        public final String key;   // 누르는 키 (예: "W", "1", "좌클릭")
+        public final String name;  // 동작 이름 (예: "속도+")
+        public final int group;
+        public final float defX;
+        public final float defY;
+
+        PointDef(String id, String key, String name, int group, float defX, float defY) {
+            this.id = id;
+            this.key = key;
+            this.name = name;
+            this.group = group;
+            this.defX = defX;
+            this.defY = defY;
+        }
+
+        /** 점 옆에 표시되는 라벨. 예: "W 속도+" */
+        public String label() {
+            return key + " " + name;
+        }
+    }
+
+    // 기본값: 사용자가 준 HUD 스크린샷(검은 여백 제외 게임 화면 기준)에서 환산한 시작값.
+    // 실제 탭 S8 HUD와 다를 수 있어 편집 모드에서 드래그로 맞출 수 있습니다.
+    // 함선마다 무장이 달라서 무기 슬롯을 1~7까지 넉넉히 뒀습니다.
+    // 없는 무장은 점을 안 맞춰도 되고, 그 키를 안 누르면 됩니다.
+    public static final List<PointDef> SHIP_POINTS = new ArrayList<>();
+    public static final List<PointDef> HELI_POINTS = new ArrayList<>();
+
+    static {
+        // ---- 함선 (19개) ----
+        SHIP_POINTS.add(new PointDef("throttleUp", "W", "속도+", GROUP_MOVE, 0.184f, 0.652f));
+        SHIP_POINTS.add(new PointDef("throttleDown", "S", "속도-", GROUP_MOVE, 0.184f, 0.932f));
+        SHIP_POINTS.add(new PointDef("rudderLeft", "A", "좌타", GROUP_MOVE, 0.072f, 0.786f));
+        SHIP_POINTS.add(new PointDef("rudderRight", "D", "우타", GROUP_MOVE, 0.274f, 0.786f));
+        SHIP_POINTS.add(new PointDef("weapon1", "1", "무기1", GROUP_WEAPON, 0.852f, 0.652f));
+        SHIP_POINTS.add(new PointDef("weapon2", "2", "무기2", GROUP_WEAPON, 0.809f, 0.786f));
+        SHIP_POINTS.add(new PointDef("weapon3", "3", "무기3", GROUP_WEAPON, 0.841f, 0.920f));
+        SHIP_POINTS.add(new PointDef("weapon4", "4", "무기4", GROUP_WEAPON, 0.929f, 0.920f));
+        SHIP_POINTS.add(new PointDef("weapon5", "5", "무기5", GROUP_WEAPON, 0.790f, 0.855f));
+        SHIP_POINTS.add(new PointDef("weapon6", "6", "무기6", GROUP_WEAPON, 0.715f, 0.700f));
+        SHIP_POINTS.add(new PointDef("weapon7", "7", "무기7", GROUP_WEAPON, 0.655f, 0.620f));
+        SHIP_POINTS.add(new PointDef("fire", "좌클릭", "사격", GROUP_WEAPON, 0.882f, 0.786f));
+        SHIP_POINTS.add(new PointDef("binoculars", "Shift", "쌍안경", GROUP_OTHER, 0.779f, 0.670f));
+        SHIP_POINTS.add(new PointDef("view", "Q", "시점", GROUP_OTHER, 0.739f, 0.908f));
+        SHIP_POINTS.add(new PointDef("heli", "E", "헬기", GROUP_OTHER, 0.790f, 0.920f));
+        SHIP_POINTS.add(new PointDef("aircraft", "R", "항공기", GROUP_OTHER, 0.929f, 0.855f));
+        SHIP_POINTS.add(new PointDef("consumable1", "Z", "소모품1", GROUP_OTHER, 0.110f, 0.494f));
+        SHIP_POINTS.add(new PointDef("consumable2", "X", "소모품2", GROUP_OTHER, 0.178f, 0.494f));
+        SHIP_POINTS.add(new PointDef("consumable3", "C", "소모품3", GROUP_OTHER, 0.246f, 0.494f));
+
+        // ---- 헬기 (15개) ----
+        HELI_POINTS.add(new PointDef("joystick", "WASD", "조이스틱", GROUP_MOVE, 0.191f, 0.902f));
+        HELI_POINTS.add(new PointDef("weapon1", "1", "무기1", GROUP_WEAPON, 0.852f, 0.670f));
+        HELI_POINTS.add(new PointDef("weapon2", "2", "무기2", GROUP_WEAPON, 0.809f, 0.786f));
+        HELI_POINTS.add(new PointDef("weapon3", "3", "무기3", GROUP_WEAPON, 0.841f, 0.920f));
+        HELI_POINTS.add(new PointDef("weapon4", "4", "무기4", GROUP_WEAPON, 0.929f, 0.920f));
+        HELI_POINTS.add(new PointDef("weapon5", "5", "무기5", GROUP_WEAPON, 0.790f, 0.855f));
+        HELI_POINTS.add(new PointDef("weapon6", "6", "무기6", GROUP_WEAPON, 0.715f, 0.700f));
+        HELI_POINTS.add(new PointDef("weapon7", "7", "무기7", GROUP_WEAPON, 0.655f, 0.620f));
+        HELI_POINTS.add(new PointDef("fire", "좌클릭", "사격", GROUP_WEAPON, 0.882f, 0.786f));
+        HELI_POINTS.add(new PointDef("binoculars", "Shift", "쌍안경", GROUP_OTHER, 0.779f, 0.670f));
+        HELI_POINTS.add(new PointDef("view", "Q", "시점", GROUP_OTHER, 0.739f, 0.908f));
+        HELI_POINTS.add(new PointDef("flare", "Space", "플레어", GROUP_OTHER, 0.478f, 0.914f));
+        HELI_POINTS.add(new PointDef("switchAircraft", "E", "기체전환", GROUP_OTHER, 0.543f, 0.914f));
+        HELI_POINTS.add(new PointDef("altitudeUp", "R", "고도+", GROUP_MOVE, 0.963f, 0.470f));
+        HELI_POINTS.add(new PointDef("altitudeDown", "F", "고도-", GROUP_MOVE, 0.963f, 0.545f));
+    }
+
+    private Config() {
+    }
+
+    public static SharedPreferences prefs(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    public static List<PointDef> pointsFor(String mode) {
+        return MODE_HELI.equals(mode) ? HELI_POINTS : SHIP_POINTS;
+    }
+
+    public static String mode(Context ctx) {
+        return prefs(ctx).getString("mode", MODE_SHIP);
+    }
+
+    public static void setMode(Context ctx, String mode) {
+        prefs(ctx).edit().putString("mode", mode).apply();
+    }
+
+    public static float sensitivity(Context ctx) {
+        return prefs(ctx).getFloat("sensitivity", 1.0f);
+    }
+
+    public static void setSensitivity(Context ctx, float value) {
+        prefs(ctx).edit().putFloat("sensitivity", value).apply();
+    }
+
+    public static boolean invertX(Context ctx) {
+        return prefs(ctx).getBoolean("invertX", false);
+    }
+
+    public static boolean invertY(Context ctx) {
+        return prefs(ctx).getBoolean("invertY", false);
+    }
+
+    public static void setInvert(Context ctx, boolean x, boolean y) {
+        prefs(ctx).edit().putBoolean("invertX", x).putBoolean("invertY", y).apply();
+    }
+
+    /**
+     * v0.1 좌표 마이그레이션: v0.1에서는 함선 무기3 점이 헬기 출격을,
+     * 무기4 점이 항공기를 겸했습니다. v0.2의 새 heli/aircraft 점에 저장값이
+     * 없으면 v0.1에서 맞춰둔 weapon3/weapon4 좌표를 그대로 이어받습니다.
+     * 그 외 기존 점은 id가 같아 저장 좌표가 그대로 유지됩니다.
+     */
+    private static String legacyIdFor(String mode, String id) {
+        if (MODE_SHIP.equals(mode)) {
+            if ("heli".equals(id)) return "weapon3";
+            if ("aircraft".equals(id)) return "weapon4";
+        }
+        return null;
+    }
+
+    /** @return {x, y} 정규화 좌표 */
+    public static float[] point(Context ctx, String mode, String id) {
+        PointDef def = null;
+        for (PointDef p : pointsFor(mode)) {
+            if (p.id.equals(id)) {
+                def = p;
+                break;
+            }
+        }
+        float dx = def != null ? def.defX : 0.5f;
+        float dy = def != null ? def.defY : 0.5f;
+        SharedPreferences sp = prefs(ctx);
+        String xKey = mode + "_" + id + "_x";
+        String yKey = mode + "_" + id + "_y";
+        if (!sp.contains(xKey)) {
+            String legacy = legacyIdFor(mode, id);
+            if (legacy != null && sp.contains(mode + "_" + legacy + "_x")) {
+                xKey = mode + "_" + legacy + "_x";
+                yKey = mode + "_" + legacy + "_y";
+            }
+        }
+        float x = sp.getFloat(xKey, dx);
+        float y = sp.getFloat(yKey, dy);
+        return new float[]{clamp01(x), clamp01(y)};
+    }
+
+    public static void setPoint(Context ctx, String mode, String id, float x, float y) {
+        prefs(ctx).edit()
+                .putFloat(mode + "_" + id + "_x", clamp01(x))
+                .putFloat(mode + "_" + id + "_y", clamp01(y))
+                .apply();
+    }
+
+    public static void resetPoints(Context ctx) {
+        SharedPreferences.Editor e = prefs(ctx).edit();
+        for (String mode : new String[]{MODE_SHIP, MODE_HELI}) {
+            for (PointDef p : pointsFor(mode)) {
+                e.remove(mode + "_" + p.id + "_x").remove(mode + "_" + p.id + "_y");
+            }
+        }
+        e.apply();
+    }
+
+    static float clamp01(float v) {
+        return Math.max(0.01f, Math.min(0.99f, v));
+    }
+}

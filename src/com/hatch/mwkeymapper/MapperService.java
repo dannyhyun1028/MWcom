@@ -1,0 +1,683 @@
+package com.hatch.mwkeymapper;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.content.res.Configuration;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Point;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.DisplayMetrics;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayDeque;
+import java.util.HashSet;
+import java.util.Set;
+
+/**
+ * 키보드/마우스 입력을 터치 제스처로 바꿔주는 접근성 서비스.
+ * 매크로/자동사격/에임봇 없음: 실제 사용자 입력만 변환합니다.
+ */
+public class MapperService extends AccessibilityService implements OverlayView.Listener {
+
+    public enum State {OFF, PLAY, EDIT}
+
+    public static MapperService instance;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private WindowManager windowManager;
+    private OverlayView overlay;
+    private TextView floatingButton;
+    private State state = State.OFF;
+
+    private final Set<Integer> heldKeys = new HashSet<>();
+    private boolean mouseFireHeld;
+    private boolean spaceFireHeld;
+
+    // 제스처 큐: dispatchGesture를 한 번에 하나씩 순서대로 실행
+    private final ArrayDeque<GestureDescription> gestureQueue = new ArrayDeque<>();
+    private boolean dispatching;
+
+    // 마우스 조준 누적값 (합쳐서 일정 간격으로 스와이프)
+    private float aimDx;
+    private float aimDy;
+    private boolean aimFlushScheduled;
+
+    private String dragPointId;
+
+    private final Runnable repeatRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (state != State.PLAY) {
+                return;
+            }
+            performHeldActions();
+            handler.postDelayed(this, 150);
+        }
+    };
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        instance = this;
+        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        // F3을 몰라도 시작할 수 있게 MW 버튼을 항상 띄워둡니다.
+        ensureFloatingButton();
+        updateFloatingLabel();
+        Toast.makeText(this, "MW 키매퍼 준비됨. 화면 위 MW 시작 버튼을 누르면 시작합니다.", Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        // 화면 내용을 읽지 않습니다.
+    }
+
+    @Override
+    public void onInterrupt() {
+    }
+
+    @Override
+    public void onDestroy() {
+        setStateInternal(State.OFF, true);
+        removeFloatingButton();
+        if (instance == this) {
+            instance = null;
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (overlay != null && windowManager != null) {
+            try {
+                windowManager.updateViewLayout(overlay, overlayParams());
+            } catch (Exception ignored) {
+            }
+            overlay.refresh();
+        }
+    }
+
+    public State getState() {
+        return state;
+    }
+
+    public String currentMode() {
+        return Config.mode(this);
+    }
+
+    public void toggleMode() {
+        String next = Config.MODE_HELI.equals(currentMode()) ? Config.MODE_SHIP : Config.MODE_HELI;
+        Config.setMode(this, next);
+        if (overlay != null) {
+            overlay.setEditMode(state == State.EDIT, next);
+        }
+        updateFloatingLabel();
+        Toast.makeText(this, "모드: " + (Config.MODE_HELI.equals(next) ? "헬기" : "함선"), Toast.LENGTH_SHORT).show();
+    }
+
+    public void setState(State newState) {
+        setStateInternal(newState, false);
+    }
+
+    private void setStateInternal(State newState, boolean silent) {
+        if (state == newState) {
+            if (newState == State.OFF) {
+                removeOverlay();
+            }
+            updateFloatingLabel();
+            return;
+        }
+        state = newState;
+        heldKeys.clear();
+        mouseFireHeld = false;
+        spaceFireHeld = false;
+        gestureQueue.clear();
+        handler.removeCallbacks(repeatRunnable);
+
+        if (newState == State.OFF) {
+            removeOverlay();
+            ensureFloatingButton();
+            updateFloatingLabel();
+            if (!silent) {
+                Toast.makeText(this, "종료됨 — MW 시작 버튼으로 다시 켜기", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        ensureOverlay();
+        overlay.setEditMode(newState == State.EDIT, currentMode());
+        updateFloatingLabel();
+        if (newState == State.PLAY) {
+            handler.postDelayed(repeatRunnable, 150);
+            Toast.makeText(this, "플레이 모드 시작 (" + modeLabel() + ") — F3 또는 MW 버튼으로 끄기",
+                    Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(this, "편집 모드 — 점을 맞춘 뒤 아래 ▶ 시작하기를 누르세요",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private String modeLabel() {
+        return Config.MODE_HELI.equals(currentMode()) ? "헬기" : "함선";
+    }
+
+    private WindowManager.LayoutParams overlayParams() {
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        p.gravity = Gravity.TOP | Gravity.START;
+        return p;
+    }
+
+    private void ensureOverlay() {
+        if (windowManager == null) {
+            windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        }
+        if (overlay == null) {
+            overlay = new OverlayView(this);
+            overlay.setListener(this);
+            windowManager.addView(overlay, overlayParams());
+            // 오버레이가 나중에 추가되면 MW 버튼을 가리므로, 버튼을 다시 올려 맨 위에 둡니다.
+            removeFloatingButton();
+            ensureFloatingButton();
+        }
+        updateFloatingLabel();
+    }
+
+    /** 접근성 서비스가 켜져 있는 동안 항상 보이는 MW 시작/끄기 버튼. */
+    private void ensureFloatingButton() {
+        if (windowManager == null) {
+            windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        }
+        if (floatingButton != null || windowManager == null) {
+            return;
+        }
+        floatingButton = new TextView(this);
+        floatingButton.setTextColor(0xFFFFFFFF);
+        floatingButton.setPadding(30, 14, 30, 14);
+        floatingButton.setTextSize(15f);
+        floatingButton.setTypeface(null, android.graphics.Typeface.BOLD);
+        floatingButton.setOnClickListener(v -> {
+            // 탭: 꺼짐/편집 -> 플레이 시작, 플레이 중 -> 끄기
+            if (state == State.PLAY) {
+                setState(State.OFF);
+            } else {
+                setState(State.PLAY);
+            }
+        });
+        floatingButton.setOnLongClickListener(v -> {
+            // 길게 누르기: 위치 맞추기(편집) 모드
+            setState(State.EDIT);
+            return true;
+        });
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        p.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        p.y = 8;
+        try {
+            windowManager.addView(floatingButton, p);
+        } catch (Exception ignored) {
+            floatingButton = null;
+        }
+    }
+
+    private void removeFloatingButton() {
+        if (floatingButton != null && windowManager != null) {
+            try {
+                windowManager.removeView(floatingButton);
+            } catch (Exception ignored) {
+            }
+        }
+        floatingButton = null;
+    }
+
+    private void updateFloatingLabel() {
+        if (floatingButton == null) {
+            return;
+        }
+        switch (state) {
+            case PLAY:
+                floatingButton.setText("MW 끄기 · " + modeLabel());
+                floatingButton.setBackgroundColor(0xCCB91C1C); // 빨강: 누르면 꺼짐
+                break;
+            case EDIT:
+                floatingButton.setText("MW 편집중 · " + modeLabel());
+                floatingButton.setBackgroundColor(0xCCD97706); // 주황: 편집 중
+                break;
+            default:
+                floatingButton.setText("MW 시작 · " + modeLabel());
+                floatingButton.setBackgroundColor(0xCC15803D); // 초록: 누르면 시작
+                break;
+        }
+    }
+
+    private void removeOverlay() {
+        if (windowManager == null) {
+            return;
+        }
+        if (overlay != null) {
+            try {
+                windowManager.removeView(overlay);
+            } catch (Exception ignored) {
+            }
+            overlay = null;
+        }
+        // MW 버튼은 꺼진 상태에서도 시작할 수 있게 그대로 둡니다.
+    }
+
+    private Point screenSize() {
+        if (overlay != null && overlay.getWidth() > 0) {
+            return new Point(overlay.getWidth(), overlay.getHeight());
+        }
+        if (Build.VERSION.SDK_INT >= 30 && windowManager != null) {
+            android.graphics.Rect b = windowManager.getMaximumWindowMetrics().getBounds();
+            return new Point(b.width(), b.height());
+        }
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        return new Point(dm.widthPixels, dm.heightPixels);
+    }
+
+    // ---------- 제스처 엔진 ----------
+
+    private void enqueue(GestureDescription gesture) {
+        if (gestureQueue.size() > 6) {
+            return; // 입력이 밀리면 오래된 제스처를 쌓지 않음
+        }
+        gestureQueue.add(gesture);
+        pumpQueue();
+    }
+
+    private void pumpQueue() {
+        if (dispatching) {
+            return;
+        }
+        GestureDescription next = gestureQueue.poll();
+        if (next == null) {
+            return;
+        }
+        dispatching = true;
+        boolean ok = dispatchGesture(next, new GestureResultCallback() {
+            @Override
+            public void onCompleted(GestureDescription gestureDescription) {
+                dispatching = false;
+                pumpQueue();
+            }
+
+            @Override
+            public void onCancelled(GestureDescription gestureDescription) {
+                dispatching = false;
+                pumpQueue();
+            }
+        }, handler);
+        if (!ok) {
+            dispatching = false;
+        }
+    }
+
+    private void tapNormalized(float nx, float ny, long durationMs) {
+        Point s = screenSize();
+        Path path = new Path();
+        path.moveTo(nx * s.x, ny * s.y);
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, durationMs))
+                .build();
+        enqueue(g);
+    }
+
+    private void tapPoint(String id) {
+        float[] p = Config.point(this, currentMode(), id);
+        tapNormalized(p[0], p[1], 70);
+    }
+
+    private void tapPointLong(String id) {
+        float[] p = Config.point(this, currentMode(), id);
+        tapNormalized(p[0], p[1], 130);
+    }
+
+    private void swipe(float x1, float y1, float x2, float y2, long durationMs) {
+        Point s = screenSize();
+        Path path = new Path();
+        path.moveTo(clamp(x1, 0, s.x - 1), clamp(y1, 0, s.y - 1));
+        path.lineTo(clamp(x2, 0, s.x - 1), clamp(y2, 0, s.y - 1));
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, durationMs))
+                .build();
+        enqueue(g);
+    }
+
+    private static float clamp(float v, float min, float max) {
+        return Math.max(min, Math.min(max, v));
+    }
+
+    // ---------- 마우스 ----------
+
+    @Override
+    public void onMouseMove(float dx, float dy) {
+        if (state != State.PLAY) {
+            return;
+        }
+        aimDx += dx;
+        aimDy += dy;
+        if (!aimFlushScheduled) {
+            aimFlushScheduled = true;
+            handler.postDelayed(this::flushAim, 70);
+        }
+    }
+
+    private void flushAim() {
+        aimFlushScheduled = false;
+        if (state != State.PLAY) {
+            aimDx = 0;
+            aimDy = 0;
+            return;
+        }
+        float sens = Config.sensitivity(this) * 1.6f;
+        float dx = aimDx * sens * (Config.invertX(this) ? -1f : 1f);
+        float dy = aimDy * sens * (Config.invertY(this) ? -1f : 1f);
+        aimDx = 0;
+        aimDy = 0;
+        if (Math.abs(dx) < 2f && Math.abs(dy) < 2f) {
+            return;
+        }
+        Point s = screenSize();
+        float maxLen = s.x * 0.28f;
+        float len = (float) Math.hypot(dx, dy);
+        if (len > maxLen) {
+            dx = dx / len * maxLen;
+            dy = dy / len * maxLen;
+        }
+        float cx = s.x * 0.52f;
+        float cy = s.y * 0.42f;
+        swipe(cx, cy, cx + dx, cy + dy, 80);
+    }
+
+    @Override
+    public void onMouseButton(int button, boolean down) {
+        if (state != State.PLAY) {
+            return;
+        }
+        if (button == MotionEvent.BUTTON_PRIMARY) {
+            mouseFireHeld = down;
+            if (down) {
+                tapPoint("fire");
+            }
+        } else if (button == MotionEvent.BUTTON_SECONDARY && down) {
+            tapPoint("binoculars");
+        }
+    }
+
+    @Override
+    public void onMouseWheel(float delta) {
+        if (state != State.PLAY) {
+            return;
+        }
+        // 휠 위: 무기1, 휠 아래: 무기2
+        tapPoint(delta > 0 ? "weapon1" : "weapon2");
+    }
+
+    @Override
+    public void onEditDrag(float x, float y, boolean finished) {
+        if (state != State.EDIT || overlay == null) {
+            return;
+        }
+        int w = overlay.getWidth();
+        int h = overlay.getHeight();
+        if (w == 0 || h == 0) {
+            return;
+        }
+        if (dragPointId == null) {
+            float best = Float.MAX_VALUE;
+            for (Config.PointDef def : Config.pointsFor(currentMode())) {
+                float[] p = Config.point(this, currentMode(), def.id);
+                float d = (float) Math.hypot(p[0] * w - x, p[1] * h - y);
+                if (d < best) {
+                    best = d;
+                    dragPointId = def.id;
+                }
+            }
+            if (best > 160f) {
+                dragPointId = null;
+                return;
+            }
+        }
+        Config.setPoint(this, currentMode(), dragPointId, x / w, y / h);
+        overlay.refresh();
+        if (finished) {
+            dragPointId = null;
+        }
+    }
+
+    @Override
+    public void onEditStart() {
+        setState(State.PLAY);
+    }
+
+    @Override
+    public void onEditStop() {
+        setState(State.OFF);
+    }
+
+    @Override
+    public void onEditToggleMode() {
+        toggleMode();
+    }
+
+    // ---------- 키보드 ----------
+
+    @Override
+    protected boolean onKeyEvent(KeyEvent event) {
+        int code = event.getKeyCode();
+        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+        boolean up = event.getAction() == KeyEvent.ACTION_UP;
+
+        if (code == KeyEvent.KEYCODE_F3) {
+            if (down && event.getRepeatCount() == 0) {
+                setState(state == State.OFF ? State.PLAY : State.OFF);
+            }
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_F2) {
+            if (down && event.getRepeatCount() == 0) {
+                toggleMode();
+            }
+            return true;
+        }
+        if (state != State.PLAY) {
+            return false;
+        }
+
+        if (up) {
+            heldKeys.remove(code);
+            if (code == KeyEvent.KEYCODE_SPACE) {
+                spaceFireHeld = false;
+            }
+            return isMappedKey(code);
+        }
+        if (!down) {
+            return false;
+        }
+        if (!isMappedKey(code)) {
+            return false;
+        }
+        boolean firstPress = event.getRepeatCount() == 0;
+        heldKeys.add(code);
+        if (firstPress) {
+            performKeyPress(code);
+        }
+        return true;
+    }
+
+    private boolean isMappedKey(int code) {
+        switch (code) {
+            case KeyEvent.KEYCODE_W:
+            case KeyEvent.KEYCODE_A:
+            case KeyEvent.KEYCODE_S:
+            case KeyEvent.KEYCODE_D:
+            case KeyEvent.KEYCODE_Q:
+            case KeyEvent.KEYCODE_E:
+            case KeyEvent.KEYCODE_R:
+            case KeyEvent.KEYCODE_F:
+            case KeyEvent.KEYCODE_Z:
+            case KeyEvent.KEYCODE_X:
+            case KeyEvent.KEYCODE_C:
+            case KeyEvent.KEYCODE_SPACE:
+            case KeyEvent.KEYCODE_SHIFT_LEFT:
+            case KeyEvent.KEYCODE_SHIFT_RIGHT:
+            case KeyEvent.KEYCODE_1:
+            case KeyEvent.KEYCODE_2:
+            case KeyEvent.KEYCODE_3:
+            case KeyEvent.KEYCODE_4:
+            case KeyEvent.KEYCODE_5:
+            case KeyEvent.KEYCODE_6:
+            case KeyEvent.KEYCODE_7:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** 키를 처음 눌렀을 때 1회 동작 */
+    private void performKeyPress(int code) {
+        boolean heli = Config.MODE_HELI.equals(currentMode());
+        switch (code) {
+            case KeyEvent.KEYCODE_SHIFT_LEFT:
+            case KeyEvent.KEYCODE_SHIFT_RIGHT:
+                tapPoint("binoculars");
+                break;
+            case KeyEvent.KEYCODE_Q:
+                tapPoint("view");
+                break;
+            case KeyEvent.KEYCODE_1:
+                tapPoint("weapon1");
+                break;
+            case KeyEvent.KEYCODE_2:
+                tapPoint("weapon2");
+                break;
+            case KeyEvent.KEYCODE_3:
+                tapPoint("weapon3");
+                break;
+            case KeyEvent.KEYCODE_4:
+                tapPoint("weapon4");
+                break;
+            case KeyEvent.KEYCODE_5:
+                tapPoint("weapon5");
+                break;
+            case KeyEvent.KEYCODE_6:
+                tapPoint("weapon6");
+                break;
+            case KeyEvent.KEYCODE_7:
+                tapPoint("weapon7");
+                break;
+            case KeyEvent.KEYCODE_SPACE:
+                if (heli) {
+                    tapPoint("flare");
+                } else {
+                    spaceFireHeld = true;
+                    tapPoint("fire");
+                }
+                break;
+            case KeyEvent.KEYCODE_E:
+                tapPoint(heli ? "switchAircraft" : "heli");
+                break;
+            case KeyEvent.KEYCODE_R:
+                if (heli) {
+                    tapPointLong("altitudeUp");
+                } else {
+                    tapPoint("aircraft");
+                }
+                break;
+            case KeyEvent.KEYCODE_F:
+                if (heli) {
+                    tapPointLong("altitudeDown");
+                } else {
+                    tapPoint("consumable2");
+                }
+                break;
+            case KeyEvent.KEYCODE_Z:
+                if (!heli) tapPoint("consumable1");
+                break;
+            case KeyEvent.KEYCODE_X:
+                if (!heli) tapPoint("consumable2");
+                break;
+            case KeyEvent.KEYCODE_C:
+                if (!heli) tapPoint("consumable3");
+                break;
+            case KeyEvent.KEYCODE_W:
+            case KeyEvent.KEYCODE_A:
+            case KeyEvent.KEYCODE_S:
+            case KeyEvent.KEYCODE_D:
+                performMovementOnce();
+                break;
+            default:
+                break;
+        }
+    }
+
+    /** 누르고 있는 동안 반복되는 동작 (150ms 간격) */
+    private void performHeldActions() {
+        if (mouseFireHeld || spaceFireHeld) {
+            tapPoint("fire");
+        }
+        boolean heli = Config.MODE_HELI.equals(currentMode());
+        if (heli) {
+            if (heldKeys.contains(KeyEvent.KEYCODE_R)) {
+                tapPointLong("altitudeUp");
+            }
+            if (heldKeys.contains(KeyEvent.KEYCODE_F)) {
+                tapPointLong("altitudeDown");
+            }
+        }
+        if (heldKeys.contains(KeyEvent.KEYCODE_W) || heldKeys.contains(KeyEvent.KEYCODE_A)
+                || heldKeys.contains(KeyEvent.KEYCODE_S) || heldKeys.contains(KeyEvent.KEYCODE_D)) {
+            performMovementOnce();
+        }
+    }
+
+    private void performMovementOnce() {
+        boolean heli = Config.MODE_HELI.equals(currentMode());
+        if (!heli) {
+            if (heldKeys.contains(KeyEvent.KEYCODE_W)) tapPoint("throttleUp");
+            if (heldKeys.contains(KeyEvent.KEYCODE_S)) tapPoint("throttleDown");
+            if (heldKeys.contains(KeyEvent.KEYCODE_A)) tapPointLong("rudderLeft");
+            if (heldKeys.contains(KeyEvent.KEYCODE_D)) tapPointLong("rudderRight");
+            return;
+        }
+        // 헬기: 조이스틱 중심에서 방향으로 스와이프 (대각선 지원)
+        float dx = 0f;
+        float dy = 0f;
+        if (heldKeys.contains(KeyEvent.KEYCODE_W)) dy -= 1f;
+        if (heldKeys.contains(KeyEvent.KEYCODE_S)) dy += 1f;
+        if (heldKeys.contains(KeyEvent.KEYCODE_A)) dx -= 1f;
+        if (heldKeys.contains(KeyEvent.KEYCODE_D)) dx += 1f;
+        if (dx == 0f && dy == 0f) {
+            return;
+        }
+        float len = (float) Math.hypot(dx, dy);
+        dx /= len;
+        dy /= len;
+        Point s = screenSize();
+        float[] c = Config.point(this, currentMode(), "joystick");
+        float cx = c[0] * s.x;
+        float cy = c[1] * s.y;
+        float radius = s.x * 0.075f;
+        swipe(cx, cy, cx + dx * radius, cy + dy * radius, 120);
+    }
+}
