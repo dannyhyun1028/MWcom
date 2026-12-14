@@ -446,9 +446,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 }
                 // v0.24: 포인터 캡처로 커서를 가운데 고정하고 상대 이동만 받습니다.
                 // 커서가 화면 끝에 닿아 움직임이 끊기는 문제를 없앱니다.
-                // v0.33: 포인터 캡처는 버튼 입력을 가로막는 의심이 커서 끕니다.
-                if (hasPointerCapture()) {
-                    releasePointerCapture();
+                if (motionCapture && !hasPointerCapture()) {
+                    requestPointerCapture();
                 }
             }
         }
@@ -869,7 +868,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         long settleMs;
         if (current.dropKeyFocus) {
-            settleMs = 40; // 게임으로 포커스가 넘어갈 시간
+            settleMs = 25; // 게임으로 포커스가 넘어갈 시간
         } else if (passAlreadyOn) {
             settleMs = 0; // 이미 투과 상태면 대기 없이 바로 실행
         } else {
