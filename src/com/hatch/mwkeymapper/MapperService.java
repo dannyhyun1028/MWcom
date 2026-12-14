@@ -814,6 +814,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             }
         }
         floatingButton = null;
+        lastFloatingText = null;
+        lastFloatingBackground = 0;
     }
 
     private void updateFloatingLabel() {
@@ -1203,6 +1205,15 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             info.setMotionEventSources(enable ? InputDevice.SOURCE_MOUSE : 0);
             setServiceInfo(info);
             motionCapture = enable;
+            // v0.40: PLAY 시작 시점에는 오버레이 레이아웃이 motionCapture를
+            // 켜기 전에 적용돼 있어, 여기서 다시 적용하지 않으면 전체화면
+            // 오버레이가 터치 가능 상태로 남아 시작해도 입력이 막힙니다.
+            if (overlay != null && windowManager != null) {
+                try {
+                    windowManager.updateViewLayout(overlay, overlayParams());
+                } catch (Exception ignored) {
+                }
+            }
             lastMotionX = -1f;
             lastMotionY = -1f;
             motionPrimaryDown = false;
