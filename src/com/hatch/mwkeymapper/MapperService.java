@@ -121,6 +121,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private float lastMotionY = -1f;
     private boolean motionPrimaryDown;
     private boolean motionSecondaryDown;
+    private boolean pointerCaptured;
 
     // v0.23 연속 드래그 조준 (마우스 직접 캡처로 캡처 끊김 문제 해소)
     private GestureDescription.StrokeDescription aimStroke;
@@ -428,9 +429,64 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         @Override
         public void onWindowFocusChanged(boolean hasWindowFocus) {
             super.onWindowFocusChanged(hasWindowFocus);
-            if (hasWindowFocus && state == State.PLAY && !hasFocus()) {
-                requestFocus();
+            if (hasWindowFocus && state == State.PLAY) {
+                if (!hasFocus()) {
+                    requestFocus();
+                }
+                // v0.24: 포인터 캡처로 커서를 가운데 고정하고 상대 이동만 받습니다.
+                // 커서가 화면 끝에 닿아 움직임이 끊기는 문제를 없앱니다.
+                if (motionCapture && !hasPointerCapture()) {
+                    requestPointerCapture();
+                }
             }
+        }
+
+        @Override
+        public void onPointerCaptureChange(boolean hasCapture) {
+            super.onPointerCaptureChange(hasCapture);
+            pointerCaptured = hasCapture;
+            lastMotionX = -1f;
+            lastMotionY = -1f;
+        }
+
+        @Override
+        public boolean onCapturedPointerEvent(MotionEvent event) {
+            if (state != State.PLAY) {
+                return false;
+            }
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_MOVE) {
+                float dx = event.getAxisValue(MotionEvent.AXIS_RELATIVE_X);
+                float dy = event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y);
+                if ((dx != 0f || dy != 0f)
+                        && Math.abs(dx) < 800f && Math.abs(dy) < 800f) {
+                    onMouseMove(dx, dy);
+                }
+                return true;
+            }
+            if (action == MotionEvent.ACTION_SCROLL) {
+                float v = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+                if (v != 0f) {
+                    onMouseWheel(v);
+                }
+                return true;
+            }
+            if (action == MotionEvent.ACTION_BUTTON_PRESS
+                    || action == MotionEvent.ACTION_BUTTON_RELEASE) {
+                boolean down = action == MotionEvent.ACTION_BUTTON_PRESS;
+                int button = event.getActionButton();
+                if (button == MotionEvent.BUTTON_PRIMARY
+                        && down != motionPrimaryDown) {
+                    motionPrimaryDown = down;
+                    onMouseButton(MotionEvent.BUTTON_PRIMARY, down);
+                } else if (button == MotionEvent.BUTTON_SECONDARY
+                        && down != motionSecondaryDown) {
+                    motionSecondaryDown = down;
+                    onMouseButton(MotionEvent.BUTTON_SECONDARY, down);
+                }
+                return true;
+            }
+            return super.onCapturedPointerEvent(event);
         }
     }
 
@@ -795,7 +851,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         long settleMs;
         if (current.dropKeyFocus) {
-            settleMs = 60; // 게임으로 포커스가 넘어갈 시간
+            settleMs = 40; // 게임으로 포커스가 넘어갈 시간
         } else if (passAlreadyOn) {
             settleMs = 0; // 이미 투과 상태면 대기 없이 바로 실행
         } else {
@@ -950,6 +1006,9 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         int action = event.getActionMasked();
         float x = event.getX();
         float y = event.getY();
+        if (pointerCaptured) {
+            return; // 상대 이동은 onCapturedPointerEvent가 맡습니다
+        }
         if (action == MotionEvent.ACTION_HOVER_MOVE
                 || action == MotionEvent.ACTION_MOVE) {
             if (lastMotionX >= 0f) {
@@ -1052,8 +1111,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         path.moveTo(startX, startY);
         path.lineTo(endX, endY);
         GestureDescription.StrokeDescription stroke = aimStroke == null
-                ? new GestureDescription.StrokeDescription(path, 0, 16, true)
-                : aimStroke.continueStroke(path, 0, 16, true);
+                ? new GestureDescription.StrokeDescription(path, 0, 12, true)
+                : aimStroke.continueStroke(path, 0, 12, true);
         aimStroke = stroke;
         aimFingerX = endX;
         aimFingerY = endY;

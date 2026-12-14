@@ -46,7 +46,7 @@ if [ ! -f "$KEYSTORE" ]; then
     -dname "CN=MW KeyMapper Debug,O=Hatch,C=KR"
 fi
 
-FINAL="$HOME/workspace/your_files/ModernWarships-KeyMapper-v0.23.apk"
+FINAL="$HOME/workspace/your_files/ModernWarships-KeyMapper-v0.24.apk"
 mkdir -p "$(dirname "$FINAL")"
 echo "== apksigner sign"
 "$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
