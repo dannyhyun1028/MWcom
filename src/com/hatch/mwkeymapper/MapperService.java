@@ -733,7 +733,9 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         } else if (passAlreadyOn) {
             settleMs = 0; // 이미 투과 상태면 대기 없이 바로 실행
         } else {
-            settleMs = 5;
+            // v0.15: 5ms는 투과 전환이 반영되기 전에 제스처가 나가
+            // 오버레이가 마우스 제스처를 삼켰습니다(실기기 확인). 15ms로 복원.
+            settleMs = 15;
         }
         handler.postDelayed(() -> {
             if (generation != gestureGeneration) {
@@ -925,9 +927,9 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             path.lineTo(clamp(cx + dx * eased, 0, s.x - 1),
                     clamp(cy + dy * eased, 0, s.y - 1));
         }
-        // v0.14: 스와이프 지속 28ms -> 12ms, 더 자주 짧게 쏴서 부드럽게
+        // v0.15: 스와이프 지속 20ms (12ms는 너무 짧아 게임이 놓칠 수 있음)
         GestureDescription g = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, 12))
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 20))
                 .build();
         return new QueuedGesture(g, "aim");
     }
