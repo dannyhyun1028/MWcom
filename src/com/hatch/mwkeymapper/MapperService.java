@@ -43,8 +43,25 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private boolean mouseFireHeld;
     private boolean spaceFireHeld;
 
-    // 제스처 큐: dispatchGesture를 한 번에 하나씩 순서대로 실행
-    private final ArrayDeque<GestureDescription> gestureQueue = new ArrayDeque<>();
+    // 제스처 큐 (v0.6 우선순위 구조):
+    // 키 제스처(이동/무기 등) > 마우스 조준 > 사격 반복 순으로 실행해
+    // 조준 스와이프가 이동/무기 입력을 밀어내 버리지 않게 합니다.
+    // 조준은 큐에 쌓지 않고 누적 델타만 유지하다가 실행 시점에 최신값으로
+    // 한 번만 스와이프합니다(코얼레싱). 사격 반복도 최신 1개만 유지합니다.
+    private static final class QueuedGesture {
+        final GestureDescription gesture;
+        final String tag; // 같은 태그 중복 방지 (이동/사격 반복)
+
+        QueuedGesture(GestureDescription gesture, String tag) {
+            this.gesture = gesture;
+            this.tag = tag;
+        }
+    }
+
+    private final ArrayDeque<QueuedGesture> keyQueue = new ArrayDeque<>();
+    private QueuedGesture pendingFire; // 사격 반복 (최신 1개만)
+    private boolean aimReady;          // 누적된 조준 델타 실행 대기 중
+    private String runningTag;         // 지금 실행 중인 제스처 태그
     private boolean dispatching;
 
     // 제스처 주입 동안 오버레이/버튼이 주입 터치를 가로채지 않도록
@@ -75,7 +92,9 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 return;
             }
             performHeldActions();
-            handler.postDelayed(this, 150);
+            // v0.6: 150ms -> 100ms. A/D 긴 누름(240ms)이 끝나면 곧바로 이어붙고,
+            // 중복 태그는 큐에서 걸러져 제스처가 쌓이지 않습니다.
+            handler.postDelayed(this, 100);
         }
     };
 
@@ -84,6 +103,11 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         super.onServiceConnected();
         instance = this;
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        // v0.6: 함선 WASD 점이 구 기본값/극단 위치면 HUD 기준 좌표로 1회 재배치
+        if (Config.migrateShipMovementPoints(this)) {
+            Toast.makeText(this, "WASD 점 위치를 실제 HUD 버튼 위치로 다시 맞췄어요.",
+                    Toast.LENGTH_LONG).show();
+        }
         // F3을 몰라도 시작할 수 있게 MW 버튼을 항상 띄워둡니다.
         ensureFloatingButton();
         updateFloatingLabel();
@@ -166,7 +190,11 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         heldKeys.clear();
         mouseFireHeld = false;
         spaceFireHeld = false;
-        gestureQueue.clear();
+        keyQueue.clear();
+        pendingFire = null;
+        aimReady = false;
+        aimDx = 0;
+        aimDy = 0;
         lastInputLabel = null;
         handler.removeCallbacks(clearInputLabelRunnable);
         handler.removeCallbacks(repeatRunnable);
@@ -192,7 +220,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         updateFloatingLabel();
         if (newState == State.PLAY) {
-            handler.postDelayed(repeatRunnable, 150);
+            handler.postDelayed(repeatRunnable, 100);
             Toast.makeText(this, "🚢 함선 조종 시작 — E 헬기 출격/복귀, F3 또는 MW 버튼으로 끄기",
                     Toast.LENGTH_SHORT).show();
         } else {
@@ -416,11 +444,28 @@ public class MapperService extends AccessibilityService implements OverlayView.L
 
     // ---------- 제스처 엔진 ----------
 
-    private void enqueue(GestureDescription gesture) {
-        if (gestureQueue.size() > 6) {
-            return; // 입력이 밀리면 오래된 제스처를 쌓지 않음
+    /** 키 제스처(이동/무기/클릭 등)를 최우선 큐에 넣습니다. 같은 태그는 중복 방지. */
+    private void enqueueKey(GestureDescription gesture, String tag) {
+        if (tag != null) {
+            if (tag.equals(runningTag)) {
+                return;
+            }
+            for (QueuedGesture q : keyQueue) {
+                if (tag.equals(q.tag)) {
+                    return;
+                }
+            }
         }
-        gestureQueue.add(gesture);
+        if (keyQueue.size() >= 10) {
+            keyQueue.poll(); // 오래된 것부터 버림 (조준은 애초에 큐에 없음)
+        }
+        keyQueue.add(new QueuedGesture(gesture, tag));
+        pumpQueue();
+    }
+
+    /** 사격 반복 제스처: 조준을 막지 않도록 최신 1개만 유지하고 최하위 우선순위. */
+    private void enqueueFireRepeat(GestureDescription gesture) {
+        pendingFire = new QueuedGesture(gesture, "fireRepeat");
         pumpQueue();
     }
 
@@ -428,29 +473,43 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (dispatching) {
             return;
         }
-        GestureDescription next = gestureQueue.poll();
+        QueuedGesture next = keyQueue.poll();
+        if (next == null && aimReady) {
+            // 조준: 실행 시점에 누적 델타 최신값으로 한 번만 스와이프 (코얼레싱)
+            next = buildAimGesture();
+            aimReady = false;
+        }
+        if (next == null) {
+            next = pendingFire;
+            pendingFire = null;
+        }
         if (next == null) {
             return;
         }
+        final QueuedGesture current = next;
         dispatching = true;
+        runningTag = current.tag;
         // 전체화면 오버레이가 주입 터치를 자기 자신이 받아버리는 문제(v0.4 실기기 확인)를
         // 피하기 위해, 주입 직전에 오버레이/버튼을 터치 불가로 바꾸고
         // 레이아웃이 반영될 시간을 준 뒤 제스처를 실행합니다.
+        // v0.6: 지연 30ms -> 10ms로 줄여 조준 반응을 개선 (패스스루 방식 자체는 유지).
         setTouchPassThrough(true);
         handler.postDelayed(() -> {
             if (state != State.PLAY) {
                 setTouchPassThrough(false);
                 dispatching = false;
+                runningTag = null;
                 pumpQueue();
                 return;
             }
             boolean ok;
             try {
-                ok = dispatchGesture(next, new GestureResultCallback() {
+                ok = dispatchGesture(current.gesture, new GestureResultCallback() {
                     @Override
                     public void onCompleted(GestureDescription gestureDescription) {
                         setTouchPassThrough(false);
                         dispatching = false;
+                        runningTag = null;
                         pumpQueue();
                     }
 
@@ -458,6 +517,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                     public void onCancelled(GestureDescription gestureDescription) {
                         setTouchPassThrough(false);
                         dispatching = false;
+                        runningTag = null;
                         pumpQueue();
                     }
                 }, handler);
@@ -467,32 +527,45 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             if (!ok) {
                 setTouchPassThrough(false);
                 dispatching = false;
+                runningTag = null;
                 pumpQueue();
             }
-        }, 30);
+        }, 10);
     }
 
-    private void tapNormalized(float nx, float ny, long durationMs) {
+    private GestureDescription tapGesture(float nx, float ny, long durationMs) {
         Point s = screenSize();
         Path path = new Path();
         path.moveTo(nx * s.x, ny * s.y);
-        GestureDescription g = new GestureDescription.Builder()
+        return new GestureDescription.Builder()
                 .addStroke(new GestureDescription.StrokeDescription(path, 0, durationMs))
                 .build();
-        enqueue(g);
     }
 
     private void tapPoint(String id) {
         float[] p = Config.point(this, currentMode(), id);
-        tapNormalized(p[0], p[1], 70);
+        enqueueKey(tapGesture(p[0], p[1], 70), id);
     }
 
+    /** 길게 눌러야 먹는 버튼용 (조타/고도 등). v0.6: 130ms -> 240ms. */
     private void tapPointLong(String id) {
         float[] p = Config.point(this, currentMode(), id);
-        tapNormalized(p[0], p[1], 130);
+        enqueueKey(tapGesture(p[0], p[1], 240), id);
     }
 
-    private void swipe(float x1, float y1, float x2, float y2, long durationMs) {
+    /** W/S 속도 단계 탭. v0.6: 70ms -> 110ms로 늘려 셰브론 탭이 확실히 먹게. */
+    private void tapThrottle(String id) {
+        float[] p = Config.point(this, currentMode(), id);
+        enqueueKey(tapGesture(p[0], p[1], 110), id);
+    }
+
+    /** 좌클릭/Space를 누르고 있는 동안의 사격 반복 (조준보다 낮은 우선순위). */
+    private void tapFireRepeat() {
+        float[] p = Config.point(this, currentMode(), "fire");
+        enqueueFireRepeat(tapGesture(p[0], p[1], 70));
+    }
+
+    private void swipe(float x1, float y1, float x2, float y2, long durationMs, String tag) {
         Point s = screenSize();
         Path path = new Path();
         path.moveTo(clamp(x1, 0, s.x - 1), clamp(y1, 0, s.y - 1));
@@ -500,7 +573,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         GestureDescription g = new GestureDescription.Builder()
                 .addStroke(new GestureDescription.StrokeDescription(path, 0, durationMs))
                 .build();
-        enqueue(g);
+        enqueueKey(g, tag);
     }
 
     private static float clamp(float v, float min, float max) {
@@ -518,7 +591,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         aimDy += dy;
         if (!aimFlushScheduled) {
             aimFlushScheduled = true;
-            handler.postDelayed(this::flushAim, 70);
+            // v0.6: 플러시 간격 70ms -> 20ms
+            handler.postDelayed(this::flushAim, 20);
         }
     }
 
@@ -529,24 +603,55 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             aimDy = 0;
             return;
         }
-        float sens = Config.sensitivity(this) * 1.6f;
-        float dx = aimDx * sens * (Config.invertX(this) ? -1f : 1f);
-        float dy = aimDy * sens * (Config.invertY(this) ? -1f : 1f);
+        // 큐에 스와이프를 쌓지 않고 "실행 대기"만 표시합니다.
+        // 다른 제스처 실행 중이면 그동안 델타가 계속 누적돼 최신값으로 합쳐집니다.
+        aimReady = true;
+        pumpQueue();
+    }
+
+    /**
+     * 누적된 마우스 델타로 조준 스와이프 제스처를 만듭니다.
+     * v0.6 감도 곡선: 작은 움직임은 정밀하게, 큰 움직임은 가속해서 빠르게.
+     * 기본 감도(1.5) 기준 실효 배율은 작은 움직임 약 3.2배, 큰 움직임 약 5.9배로
+     * v0.5(고정 1.6배)보다 2~3.7배 빠릅니다.
+     * continueStroke 연속 드래그는 패스스루 중 오버레이가 터치 불가라 마우스 캡처가
+     * 끊기고 키 제스처도 막히므로 쓰지 않고, 짧은 스와이프(35ms)로 최적화했습니다.
+     */
+    private QueuedGesture buildAimGesture() {
+        float rawDx = aimDx;
+        float rawDy = aimDy;
         aimDx = 0;
         aimDy = 0;
-        if (Math.abs(dx) < 2f && Math.abs(dy) < 2f) {
-            return;
+        double len = Math.hypot(rawDx, rawDy);
+        if (len < 1.5) {
+            // 너무 작은 움직임은 버리지 않고 다시 누적해 미세 조준이 씹히지 않게
+            aimDx = rawDx;
+            aimDy = rawDy;
+            return null;
         }
+        float sens = Config.sensitivity(this);
+        double accel = 0.75 + 0.65 * Math.min(1.0, len / 90.0);
+        double gain = 2.8 * sens * accel;
+        float dx = (float) (rawDx * gain * (Config.invertX(this) ? -1f : 1f));
+        float dy = (float) (rawDy * gain * (Config.invertY(this) ? -1f : 1f));
         Point s = screenSize();
-        float maxLen = s.x * 0.28f;
-        float len = (float) Math.hypot(dx, dy);
-        if (len > maxLen) {
-            dx = dx / len * maxLen;
-            dy = dy / len * maxLen;
+        float maxLen = s.x * 0.38f;
+        float outLen = (float) Math.hypot(dx, dy);
+        if (outLen > maxLen) {
+            dx = dx / outLen * maxLen;
+            dy = dy / outLen * maxLen;
         }
-        float cx = s.x * 0.52f;
-        float cy = s.y * 0.42f;
-        swipe(cx, cy, cx + dx, cy + dy, 80);
+        // 시작점을 화면 중앙 근처로 둬 긴 스와이프도 화면 밖으로 잘리지 않게
+        float cx = s.x * 0.50f;
+        float cy = s.y * 0.45f;
+        Path path = new Path();
+        path.moveTo(clamp(cx, 0, s.x - 1), clamp(cy, 0, s.y - 1));
+        path.lineTo(clamp(cx + dx, 0, s.x - 1), clamp(cy + dy, 0, s.y - 1));
+        // v0.6: 스와이프 지속 80ms -> 35ms
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 35))
+                .build();
+        return new QueuedGesture(g, "aim");
     }
 
     @Override
@@ -777,10 +882,10 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
     }
 
-    /** 누르고 있는 동안 반복되는 동작 (150ms 간격) */
+    /** 누르고 있는 동안 반복되는 동작 (100ms 간격) */
     private void performHeldActions() {
         if (mouseFireHeld || spaceFireHeld) {
-            tapPoint("fire");
+            tapFireRepeat();
         }
         boolean heli = Config.MODE_HELI.equals(currentMode());
         if (heli) {
@@ -800,8 +905,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private void performMovementOnce() {
         boolean heli = Config.MODE_HELI.equals(currentMode());
         if (!heli) {
-            if (heldKeys.contains(KeyEvent.KEYCODE_W)) tapPoint("throttleUp");
-            if (heldKeys.contains(KeyEvent.KEYCODE_S)) tapPoint("throttleDown");
+            if (heldKeys.contains(KeyEvent.KEYCODE_W)) tapThrottle("throttleUp");
+            if (heldKeys.contains(KeyEvent.KEYCODE_S)) tapThrottle("throttleDown");
             if (heldKeys.contains(KeyEvent.KEYCODE_A)) tapPointLong("rudderLeft");
             if (heldKeys.contains(KeyEvent.KEYCODE_D)) tapPointLong("rudderRight");
             return;
@@ -824,6 +929,6 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         float cx = c[0] * s.x;
         float cy = c[1] * s.y;
         float radius = s.x * 0.075f;
-        swipe(cx, cy, cx + dx * radius, cy + dy * radius, 120);
+        swipe(cx, cy, cx + dx * radius, cy + dy * radius, 140, "heliJoystick");
     }
 }

@@ -249,8 +249,8 @@ public class OverlayView extends View {
         textPaint.setFakeBoldText(false);
 
         // 조준 스와이프 시작점 표시
-        float ax = 0.52f * w;
-        float ay = 0.42f * h;
+        float ax = 0.50f * w;
+        float ay = 0.45f * h;
         ringPaint.setColor(Color.YELLOW);
         canvas.drawCircle(ax, ay, dp(11), ringPaint);
         textPaint.setTextSize(dp(14));

@@ -40,7 +40,7 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("MW 키매퍼 v0.5");
+        title.setText("MW 키매퍼 v0.6");
         title.setTextSize(26f);
         root.addView(title);
 
@@ -177,8 +177,8 @@ public class MainActivity extends Activity {
         root.addView(sensText);
 
         SeekBar sensBar = new SeekBar(this);
-        sensBar.setMax(290);
-        sensBar.setProgress((int) (Config.sensitivity(this) * 100) - 10);
+        sensBar.setMax(490);
+        sensBar.setProgress(Math.max(0, Math.min(490, (int) (Config.sensitivity(this) * 100) - 10)));
         sensBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {

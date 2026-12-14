@@ -1,9 +1,9 @@
-# MW 키매퍼 v0.5
+# MW 키매퍼 v0.6
 
 갤럭시 탭 S8에 블루투스 키보드와 마우스를 연결해 모던 워쉽(Modern Warships)을
 플레이하기 위한 키매핑 앱입니다. 키보드/마우스 입력을 화면 터치 제스처로 바꿔줍니다.
 
-- 패키지: `com.hatch.mwkeymapper`, versionCode 5, versionName 0.5
+- 패키지: `com.hatch.mwkeymapper`, versionCode 6, versionName 0.6
 - 최소 Android 8.0 (API 26), 타깃 API 35
 - 인터넷은 자동 업데이트 확인에만 사용, 데이터 수집 없음, 화면 내용 읽기 없음
 - 매크로·자동사격·에임봇 없음 (실제 입력만 변환)
@@ -22,6 +22,24 @@
   끝나면 Play 프로텍트 검사를 다시 켜주세요.
 - 설치 후 접근성이 꺼져 있으면 설정 > 접근성 > 설치된 앱 > **MW 키매퍼**를 다시 켭니다.
   (스위치가 회색이면 설정 > 애플리케이션 > MW 키매퍼 > ⋮ > **제한된 설정 허용** 먼저)
+
+## v0.6 변경 (WASD + 마우스 감도)
+
+v0.5 실기기 테스트에서 무장 키는 동작했지만 WASD 이동이 안 됐고 마우스 감도가 심하게 나빴습니다.
+
+- 함선 WASD 점 기본 좌표를 실기기 HUD 스크린샷 기준으로 교정했습니다
+  (W 속도+ 0.135/0.625, S 속도- 0.135/0.805, A 좌타 0.038/0.710, D 우타 0.237/0.710).
+  기존 저장값이 구 기본값 그대로이거나 A 점이 화면 극단 왼쪽(x<0.02)이면
+  처음 한 번 자동으로 재배치하고 토스트로 알립니다. 무기 등 다른 점은 건드리지 않습니다.
+- W/S 탭 지속 70ms -> 110ms, A/D 조타 누름 130ms -> 240ms, 누르고 있을 때 반복 간격 150ms -> 100ms.
+- 제스처 큐를 우선순위로 바꿨습니다: 키 제스처(이동/무기) > 마우스 조준 > 사격 반복.
+  조준 스와이프는 큐에 쌓지 않고 최신 델타로 합쳐 한 번만 실행하므로
+  이동/무기 입력이 조준에 밀려 버려지지 않습니다.
+- 마우스 조준 반응 개선: 플러시 간격 70ms -> 20ms, 스와이프 지속 80ms -> 35ms,
+  패스스루 지연 30ms -> 10ms. 감도 곡선(작은 움직임은 정밀, 큰 움직임은 가속)을 넣고
+  기본 감도를 1.0 -> 1.5로, 슬라이더 범위를 0.1~5.0으로 넓혔습니다.
+  기본값 기준 실효 배율은 v0.5 고정 1.6배에서 약 3.2~5.9배가 됐습니다.
+- 자동 업데이트는 여전히 Play 프로텍트에 막히므로 v0.6도 수동 덮어 설치가 필요합니다.
 
 ## v0.5 변경 (긴급 수정)
 
@@ -122,7 +140,7 @@ v0.4 실기기 테스트에서 PLAY 상태인데 키보드·마우스 입력이 
 
 ## 알려진 제한 사항
 
-- v0.4는 실기기에서 입력이 게임에 도달하지 않는 문제가 확인됐고, v0.5에서 수정했지만 **아직 실기기 재검증 전**입니다.
+- v0.5에서 무장 키 동작이 실기기에서 확인됐습니다. WASD와 마우스 감도는 v0.6에서 수정했고 **실기기 재검증 전**입니다.
 - 플레이 중에는 **터치스크린 조작이 게임에 전달되지 않습니다.**
   터치가 필요하면 MW 끄기 버튼이나 F3으로 끄세요.
 - 화면 위 MW 버튼은 항상 떠 있어 그 자리(위쪽 가운데)의 터치/클릭을 가립니다.
@@ -150,7 +168,7 @@ Gradle 없이 aapt2 + javac + d8 + zipalign + apksigner로 빌드합니다.
 ./build.sh
 ```
 
-결과 APK는 `~/workspace/your_files/ModernWarships-KeyMapper-v0.5.apk`에 생성됩니다.
+결과 APK는 `~/workspace/your_files/ModernWarships-KeyMapper-v0.6.apk`에 생성됩니다.
 서명은 이전 버전과 같은 디버그 키(`debug.keystore`)로 합니다.
 **`debug.keystore`는 절대 GitHub에 올리지 마세요.** (서명이 바뀌면 자동 업데이트가 안 됩니다.)
 
@@ -160,9 +178,9 @@ Gradle 없이 aapt2 + javac + d8 + zipalign + apksigner로 빌드합니다.
    (앱 화면 제목의 버전 표기도 같이 바꿉니다.)
 2. `./build.sh`로 빌드합니다. (같은 `debug.keystore` 서명 필수)
 3. APK를 base64 텍스트로 바꿔 `releases/MW-KeyMapper-v<버전>.apk.b64`로 저장합니다.
-   예: `base64 -w 76 ModernWarships-KeyMapper-v0.5.apk > releases/MW-KeyMapper-v0.5.apk.b64`
+   예: `base64 -w 76 ModernWarships-KeyMapper-v0.6.apk > releases/MW-KeyMapper-v0.6.apk.b64`
 4. 저장소 루트 `version.json`을 새 버전으로 갱신합니다.
-   `{"versionCode":5,"versionName":"0.5","apkB64Url":"https://raw.githubusercontent.com/dannyhyun1028/MWcom/main/releases/MW-KeyMapper-v0.5.apk.b64","sha256":"<APK의 SHA-256>","notes":"변경 내용"}`
+   `{"versionCode":6,"versionName":"0.6","apkB64Url":"https://raw.githubusercontent.com/dannyhyun1028/MWcom/main/releases/MW-KeyMapper-v0.6.apk.b64","sha256":"<APK의 SHA-256>","notes":"변경 내용"}`
 5. 소스·`version.json`·`.b64` 파일을 GitHub 저장소 `dannyhyun1028/MWcom` main에 푸시합니다.
    (키스토어와 `build/` 출력물은 제외)
 6. Play 프로텍트가 자동 업데이트 설치를 차단하므로, APK 파일을 사용자에게 전달해 수동 덮어 설치하게 합니다.

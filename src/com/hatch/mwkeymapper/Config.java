@@ -52,10 +52,12 @@ public final class Config {
 
     static {
         // ---- 함선 점 (19개, 기본 조종) ----
-        SHIP_POINTS.add(new PointDef(MODE_SHIP, "throttleUp", "W", "속도+", GROUP_MOVE, 0.184f, 0.652f));
-        SHIP_POINTS.add(new PointDef(MODE_SHIP, "throttleDown", "S", "속도-", GROUP_MOVE, 0.184f, 0.932f));
-        SHIP_POINTS.add(new PointDef(MODE_SHIP, "rudderLeft", "A", "좌타", GROUP_MOVE, 0.072f, 0.786f));
-        SHIP_POINTS.add(new PointDef(MODE_SHIP, "rudderRight", "D", "우타", GROUP_MOVE, 0.274f, 0.786f));
+        // v0.6: 실기기 함선 HUD 스크린샷(2048x955) 기준 좌표로 교정.
+        // 위/아래 셰브론 = 속도 단계, 좌/우 화살표 = 조타.
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "throttleUp", "W", "속도+", GROUP_MOVE, 0.135f, 0.625f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "throttleDown", "S", "속도-", GROUP_MOVE, 0.135f, 0.805f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "rudderLeft", "A", "좌타", GROUP_MOVE, 0.038f, 0.710f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "rudderRight", "D", "우타", GROUP_MOVE, 0.237f, 0.710f));
         SHIP_POINTS.add(new PointDef(MODE_SHIP, "weapon1", "1", "함선 무기1", GROUP_WEAPON, 0.852f, 0.652f));
         SHIP_POINTS.add(new PointDef(MODE_SHIP, "weapon2", "2", "함선 무기2", GROUP_WEAPON, 0.809f, 0.786f));
         SHIP_POINTS.add(new PointDef(MODE_SHIP, "weapon3", "3", "함선 무기3", GROUP_WEAPON, 0.841f, 0.920f));
@@ -117,7 +119,8 @@ public final class Config {
     }
 
     public static float sensitivity(Context ctx) {
-        return prefs(ctx).getFloat("sensitivity", 1.0f);
+        // v0.6: 기본 감도 상향 (1.0 -> 1.5). 슬라이더 범위도 0.1~5.0으로 확대.
+        return prefs(ctx).getFloat("sensitivity", 1.5f);
     }
 
     public static void setSensitivity(Context ctx, float value) {
@@ -181,6 +184,55 @@ public final class Config {
                 .putFloat(mode + "_" + id + "_x", clamp01(x))
                 .putFloat(mode + "_" + id + "_y", clamp01(y))
                 .apply();
+    }
+
+    /**
+     * v0.6 1회 마이그레이션: 함선 WASD 점이 구 기본값 그대로이거나
+     * A 좌타 점이 화면 극단 왼쪽(x&lt;0.02)에 있으면 실기기 HUD 기준
+     * 새 기본 좌표로 재배치합니다. 무기 등 다른 점은 건드리지 않고,
+     * 사용자가 직접 맞춘 WASD 점(구 기본값과 다른 위치)도 유지합니다.
+     *
+     * @return 실제로 재배치한 점이 있으면 true
+     */
+    public static boolean migrateShipMovementPoints(Context ctx) {
+        SharedPreferences sp = prefs(ctx);
+        if (sp.getBoolean("v06_movement_migrated", false)) {
+            return false;
+        }
+        // {id, 구 기본 x, 구 기본 y}
+        Object[][] oldDefaults = {
+                {"throttleUp", 0.184f, 0.652f},
+                {"throttleDown", 0.184f, 0.932f},
+                {"rudderLeft", 0.072f, 0.786f},
+                {"rudderRight", 0.274f, 0.786f},
+        };
+        boolean changed = false;
+        SharedPreferences.Editor e = sp.edit();
+        for (Object[] row : oldDefaults) {
+            String id = (String) row[0];
+            float oldX = (Float) row[1];
+            float oldY = (Float) row[2];
+            String xKey = MODE_SHIP + "_" + id + "_x";
+            String yKey = MODE_SHIP + "_" + id + "_y";
+            if (!sp.contains(xKey) || !sp.contains(yKey)) {
+                continue; // 저장값 없음 -> 새 기본값이 자동 적용됨
+            }
+            float x = sp.getFloat(xKey, oldX);
+            float y = sp.getFloat(yKey, oldY);
+            boolean atOldDefault = Math.abs(x - oldX) < 0.01f && Math.abs(y - oldY) < 0.01f;
+            boolean extremeLeft = "rudderLeft".equals(id) && x < 0.02f;
+            if (atOldDefault || extremeLeft) {
+                for (PointDef def : SHIP_POINTS) {
+                    if (def.id.equals(id)) {
+                        e.putFloat(xKey, def.defX).putFloat(yKey, def.defY);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        e.putBoolean("v06_movement_migrated", true).apply();
+        return changed;
     }
 
     public static void resetPoints(Context ctx) {
