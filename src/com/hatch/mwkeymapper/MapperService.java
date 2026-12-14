@@ -88,6 +88,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private boolean dispatching;
     private int gestureGeneration;     // 워치독/콜백 세대 구분 (늦은 콜백 무시)
     private boolean lastWasKeyGesture; // 키/조준 번갈아 실행해 시점 끊김 방지
+    private long lastGestureFinishAt;
+    private boolean pumpScheduled;
 
     // 제스처 주입 동안 오버레이/버튼이 주입 터치를 가로채지 않도록
     // 일시적으로 FLAG_NOT_TOUCHABLE로 바꿉니다. (v0.5 핵심 수정)
@@ -686,6 +688,20 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (dispatching) {
             return;
         }
+        // v0.16: 제스처 사이 8ms는 오버레이를 터치 가능 상태로 둬서
+        // 마우스 이동/클릭을 캡처할 틈을 만듭니다. 투과를 계속 유지하면
+        // 그 동안 마우스 입력이 앱에 닿지 않아 시점/클릭이 죽습니다.
+        long sinceFinish = System.currentTimeMillis() - lastGestureFinishAt;
+        if (lastGestureFinishAt > 0 && sinceFinish < 8) {
+            if (!pumpScheduled) {
+                pumpScheduled = true;
+                handler.postDelayed(() -> {
+                    pumpScheduled = false;
+                    pumpQueue();
+                }, 8 - sinceFinish);
+            }
+            return;
+        }
         QueuedGesture next = null;
         // v0.14: 키 제스처가 조준을 연달아 막지 않게 번갈아 실행합니다.
         // (W/A/D를 누른 채 시점을 돌릴 때 끊김이 심했던 원인)
@@ -778,14 +794,12 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             return; // 이미 정리된 제스처의 늦은 콜백
         }
         gestureGeneration++;
-        // 다음 제스처가 바로 이어지면 패스스루를 유지해 전환 지연을 없앱니다.
-        // 마우스 이동은 투과 중에도 절대 위치 차이로 다시 잡힙니다.
-        boolean moreWork = !keyQueue.isEmpty() || aimReady || pendingFire != null;
-        if (!moreWork) {
-            setTouchPassThrough(false);
-        }
+        // v0.16: 제스처마다 패스스루를 반드시 풉니다. 유지하면 마우스
+        // 캡처가 죽어 시점/클릭이 가끔만 되는 회귀가 실기기에서 확인됐습니다.
+        setTouchPassThrough(false);
         setKeyWindowFocusable(true);
         dispatching = false;
+        lastGestureFinishAt = System.currentTimeMillis();
         runningTag = null;
         if (resultSuffix != null) {
             showGestureResult(tag, resultSuffix);
