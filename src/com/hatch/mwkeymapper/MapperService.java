@@ -41,10 +41,12 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private WindowManager windowManager;
     private OverlayView overlay;
     private View keyWindow;
+    private boolean keyWindowFocusable = true;
     private TextView floatingButton;
     private State state = State.OFF;
 
     private final Set<Integer> heldKeys = new HashSet<>();
+    private final Map<Integer, Long> heldKeySeenAt = new HashMap<>();
     private boolean mouseFireHeld;
     private boolean spaceFireHeld;
 
@@ -66,10 +68,16 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private static final class QueuedGesture {
         final GestureDescription gesture;
         final String tag; // 같은 태그 중복 방지 (이동/사격 반복)
+        final boolean dropKeyFocus; // 키 제스처: 주입 동안 키 캡처 창 포커스를 내림
 
         QueuedGesture(GestureDescription gesture, String tag) {
+            this(gesture, tag, false);
+        }
+
+        QueuedGesture(GestureDescription gesture, String tag, boolean dropKeyFocus) {
             this.gesture = gesture;
             this.tag = tag;
+            this.dropKeyFocus = dropKeyFocus;
         }
     }
 
@@ -109,6 +117,13 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             if (state != State.PLAY) {
                 return;
             }
+            // 포커스를 잠깐 내리는 동안 키 UP을 놓쳐도 이동이 영원히
+            // 이어지지 않게, 900ms 넘게 신호가 없는 누른 키는 해제합니다.
+            long nowMs = System.currentTimeMillis();
+            heldKeys.removeIf(code -> {
+                Long seen = heldKeySeenAt.get(code);
+                return seen == null || nowMs - seen > 900;
+            });
             performHeldActions();
             // v0.7: 반복 간격 50ms. A/D 긴 누름(300ms)이 끝나면 50ms 안에
             // 다음 누름이 이어져 조타가 끊기지 않습니다. 중복 태그는 큐에서 걸러집니다.
@@ -177,6 +192,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
 
     private void clearAllHeld() {
         heldKeys.clear();
+        heldKeySeenAt.clear();
         mouseFireHeld = false;
         spaceFireHeld = false;
     }
@@ -252,6 +268,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             bringGameToFront();
             // 키 캡처 전용 창(터치 투과)이 키 포커스를 갖도록 하고,
             // 게임 전면 전환 뒤에도 포커스가 유지되게 재요청합니다.
+            keyWindowFocusable = true;
             ensureKeyWindow();
             requestKeyWindowFocus();
             for (long delay : new long[]{300, 900}) {
@@ -345,6 +362,9 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         int flags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        if (!keyWindowFocusable) {
+            flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        }
         WindowManager.LayoutParams p = new WindowManager.LayoutParams(
                 2, 2,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -417,6 +437,31 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         });
     }
 
+    /**
+     * v0.13: 키 제스처 주입 동안만 키 캡처 창 포커스를 내려 게임이
+     * 포커스를 되찾게 합니다. 실기기 확인: 편집 모드(키 캡처 창 없음)
+     * W 테스트는 속도가 올랐지만, PLAY에서 키 캡처 창이 포커스를 잡으면
+     * 주입 탭이 게임에 적용되지 않았습니다.
+     */
+    private void setKeyWindowFocusable(boolean focusable) {
+        if (keyWindowFocusable == focusable) {
+            if (focusable) {
+                requestKeyWindowFocus();
+            }
+            return;
+        }
+        keyWindowFocusable = focusable;
+        if (keyWindow != null && windowManager != null) {
+            try {
+                windowManager.updateViewLayout(keyWindow, keyWindowParams());
+            } catch (Exception ignored) {
+            }
+        }
+        if (focusable) {
+            requestKeyWindowFocus();
+        }
+    }
+
     private void removeKeyWindow() {
         if (keyWindow != null && windowManager != null) {
             try {
@@ -425,6 +470,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             }
         }
         keyWindow = null;
+        keyWindowFocusable = true;
     }
 
     /**
@@ -606,8 +652,12 @@ public class MapperService extends AccessibilityService implements OverlayView.L
 
     // ---------- 제스처 엔진 ----------
 
-    /** 키 제스처(이동/무기/클릭 등)를 최우선 큐에 넣습니다. 같은 태그는 중복 방지. */
     private void enqueueKey(GestureDescription gesture, String tag) {
+        enqueueKey(gesture, tag, true);
+    }
+
+    /** 키 제스처(이동/무기/클릭 등)를 최우선 큐에 넣습니다. 같은 태그는 중복 방지. */
+    private void enqueueKey(GestureDescription gesture, String tag, boolean dropKeyFocus) {
         if (tag != null) {
             if (tag.equals(runningTag)) {
                 return;
@@ -621,7 +671,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (keyQueue.size() >= 10) {
             keyQueue.poll(); // 오래된 것부터 버림 (조준은 애초에 큐에 없음)
         }
-        keyQueue.add(new QueuedGesture(gesture, tag));
+        keyQueue.add(new QueuedGesture(gesture, tag, dropKeyFocus));
         pumpQueue();
     }
 
@@ -659,8 +709,11 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         // 쏘고, 조준/사격 반복은 반응을 위해 10ms를 유지합니다.
         // 키 캡처 창은 항상 터치 투과라 여기서 건드리지 않습니다.
         setTouchPassThrough(true);
+        if (current.dropKeyFocus) {
+            setKeyWindowFocusable(false);
+        }
         long settleMs = ("aim".equals(current.tag) || "fireRepeat".equals(current.tag))
-                ? 10 : 45;
+                ? 10 : 60;
         handler.postDelayed(() -> {
             if (generation != gestureGeneration) {
                 return; // 워치독이 이미 정리한 제스처
@@ -703,6 +756,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         gestureGeneration++;
         setTouchPassThrough(false);
+        setKeyWindowFocusable(true);
         dispatching = false;
         runningTag = null;
         if (resultSuffix != null) {
@@ -721,8 +775,12 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     }
 
     private void tapPoint(String id) {
+        tapPoint(id, true);
+    }
+
+    private void tapPoint(String id, boolean dropKeyFocus) {
         float[] p = Config.point(this, currentMode(), id);
-        enqueueKey(tapGesture(p[0], p[1], 70), id);
+        enqueueKey(tapGesture(p[0], p[1], 100), id, dropKeyFocus);
     }
 
     /** 길게 눌러야 먹는 버튼용 (조타/고도 등). v0.7: 240ms -> 300ms. */
@@ -851,11 +909,11 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             mouseFireHeld = down;
             if (down) {
                 showInputLabel("좌클릭");
-                tapPoint("fire");
+                tapPoint("fire", false);
             }
         } else if (button == MotionEvent.BUTTON_SECONDARY && down) {
             showInputLabel("우클릭");
-            tapPoint("binoculars");
+            tapPoint("binoculars", false);
         }
     }
 
@@ -865,7 +923,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             return;
         }
         // 휠 위: 무기1, 휠 아래: 무기2
-        tapPoint(delta > 0 ? "weapon1" : "weapon2");
+        tapPoint(delta > 0 ? "weapon1" : "weapon2", false);
     }
 
     @Override
@@ -984,6 +1042,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
 
         if (up) {
             heldKeys.remove(code);
+            heldKeySeenAt.remove(code);
             if (code == KeyEvent.KEYCODE_SPACE) {
                 spaceFireHeld = false;
             }
@@ -996,6 +1055,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (event.getRepeatCount() > 0) {
             if (mapped) {
                 heldKeys.add(code);
+                heldKeySeenAt.put(code, System.currentTimeMillis());
             }
             return mapped;
         }
@@ -1004,9 +1064,11 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         boolean duplicate = last != null && now - last < 60;
         if (mapped) {
             heldKeys.add(code);
+            heldKeySeenAt.put(code, now);
         }
-        if (!duplicate) {
+        if (!duplicate && mapped) {
             // 진단: 어느 경로로 왔는지 라벨에 표시 (예: W·오버레이, ㅈ→W·접근성)
+            // 볼륨 키 같은 미매핑 키는 라벨을 덮지 않게 표시하지 않습니다.
             if (unicodeChar >= 0x3131 && unicodeChar <= 0x318E) {
                 showInputLabel(unicodeChar + "→" + keyDisplayName(code) + "·" + source);
             } else {
