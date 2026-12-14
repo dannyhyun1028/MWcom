@@ -48,6 +48,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private State state = State.OFF;
 
     private final Set<Integer> heldKeys = new HashSet<>();
+    // v0.25: A/D 선회는 한 번 누르면 계속 누른 상태로 고정(토글)됩니다.
+    private final Set<Integer> latchedRudder = new HashSet<>();
     private final Map<Integer, Long> heldKeySeenAt = new HashMap<>();
     private boolean mouseFireHeld;
     private boolean spaceFireHeld;
@@ -219,6 +221,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     }
 
     private void clearAllHeld() {
+        latchedRudder.clear();
         heldKeys.clear();
         heldKeySeenAt.clear();
         mouseFireHeld = false;
@@ -1477,10 +1480,24 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             case KeyEvent.KEYCODE_C:
                 if (!heli) tapPoint("consumable3");
                 break;
-            case KeyEvent.KEYCODE_W:
             case KeyEvent.KEYCODE_A:
-            case KeyEvent.KEYCODE_S:
             case KeyEvent.KEYCODE_D:
+                if (!heli) {
+                    // 한 번 누르면 선회 고정, 다시 누르면 해제,
+                    // 반대쪽을 누르면 그쪽으로 전환
+                    if (latchedRudder.contains(code)) {
+                        latchedRudder.remove(code);
+                    } else {
+                        latchedRudder.clear();
+                        latchedRudder.add(code);
+                    }
+                    showInputLabel(keyDisplayName(code)
+                            + (latchedRudder.contains(code) ? " 선회 고정" : " 선회 해제"));
+                }
+                performMovementOnce();
+                break;
+            case KeyEvent.KEYCODE_W:
+            case KeyEvent.KEYCODE_S:
                 performMovementOnce();
                 break;
             default:
@@ -1503,7 +1520,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             }
         }
         if (heldKeys.contains(KeyEvent.KEYCODE_W) || heldKeys.contains(KeyEvent.KEYCODE_A)
-                || heldKeys.contains(KeyEvent.KEYCODE_S) || heldKeys.contains(KeyEvent.KEYCODE_D)) {
+                || heldKeys.contains(KeyEvent.KEYCODE_S) || heldKeys.contains(KeyEvent.KEYCODE_D)
+                || !latchedRudder.isEmpty()) {
             performMovementOnce();
         }
     }
@@ -1513,8 +1531,14 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (!heli) {
             if (heldKeys.contains(KeyEvent.KEYCODE_W)) tapThrottle(true);
             if (heldKeys.contains(KeyEvent.KEYCODE_S)) tapThrottle(false);
-            if (heldKeys.contains(KeyEvent.KEYCODE_A)) tapPointLong("rudderLeft");
-            if (heldKeys.contains(KeyEvent.KEYCODE_D)) tapPointLong("rudderRight");
+            if (heldKeys.contains(KeyEvent.KEYCODE_A)
+                    || latchedRudder.contains(KeyEvent.KEYCODE_A)) {
+                tapPointLong("rudderLeft");
+            }
+            if (heldKeys.contains(KeyEvent.KEYCODE_D)
+                    || latchedRudder.contains(KeyEvent.KEYCODE_D)) {
+                tapPointLong("rudderRight");
+            }
             return;
         }
         // 헬기: 조이스틱 중심에서 방향으로 스와이프 (대각선 지원)
