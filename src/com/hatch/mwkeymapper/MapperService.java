@@ -132,6 +132,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     // v0.29: A/D 꾹 누르는 동안 조타 버튼에 손가락을 붙인 채 유지
     private GestureDescription.StrokeDescription rudderStroke;
     private String rudderStrokeId;
+    private float rudderFingerX;
+    private float rudderFingerY;
     private float aimFingerX;
     private float aimFingerY;
     private final Runnable aimIdleEndRunnable = () -> {
@@ -158,9 +160,11 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 Long seen = heldKeySeenAt.get(code);
                 return seen == null || nowMs - seen > 1500;
             });
-            performHeldActions();
-            // v0.7: 반복 간격 50ms. A/D 긴 누름(300ms)이 끝나면 50ms 안에
-            // 다음 누름이 이어져 조타가 끊기지 않습니다. 중복 태그는 큐에서 걸러집니다.
+            try {
+                performHeldActions();
+            } catch (Exception ignored) {
+                // 한 번의 오류로 반복 루프가 죽지 않게 합니다.
+            }
             handler.postDelayed(this, 50);
         }
     };
@@ -1197,7 +1201,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 showInputLabel("좌클릭");
                 float[] p = Config.point(this, currentMode(), "fire");
                 QueuedGesture fire = new QueuedGesture(
-                        tapGesture(p[0], p[1], 40), "fire", false);
+                        tapGesture(p[0], p[1], 60), "fire", false);
                 keyQueue.addFirst(fire);
                 pumpQueue();
             }
@@ -1549,10 +1553,17 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         float[] p = Config.point(this, Config.MODE_SHIP, id);
         Point s = screenSize();
         Path path = new Path();
-        // 제자리 경로는 탭으로 처리될 수 있어 버튼 안에서 미세하게 움직입니다.
-        float jitter = (System.currentTimeMillis() / 80) % 2 == 0 ? 3f : -3f;
-        path.moveTo(p[0] * s.x, p[1] * s.y);
-        path.lineTo(p[0] * s.x + jitter, p[1] * s.y);
+        // 연속 구간은 이전 구간 끝점에서 시작해야 합니다. 버튼 안에서
+        // 미세하게 왕복하며 손가락이 붙은 상태를 유지합니다.
+        float cx = p[0] * s.x;
+        float cy = p[1] * s.y;
+        float startX = rudderStroke == null ? cx : rudderFingerX;
+        float startY = rudderStroke == null ? cy : rudderFingerY;
+        float endX = cx + (startX <= cx ? 3f : -3f);
+        path.moveTo(startX, startY);
+        path.lineTo(endX, cy);
+        rudderFingerX = endX;
+        rudderFingerY = cy;
         GestureDescription.StrokeDescription stroke = rudderStroke == null
                 ? new GestureDescription.StrokeDescription(path, 0, 80, true)
                 : rudderStroke.continueStroke(path, 0, 80, true);
@@ -1568,11 +1579,9 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (rudderStroke == null) {
             return;
         }
-        float[] p = Config.point(this, Config.MODE_SHIP, rudderStrokeId);
-        Point s = screenSize();
         Path path = new Path();
-        path.moveTo(p[0] * s.x, p[1] * s.y);
-        path.lineTo(p[0] * s.x, p[1] * s.y);
+        path.moveTo(rudderFingerX, rudderFingerY);
+        path.lineTo(rudderFingerX, rudderFingerY);
         GestureDescription.StrokeDescription end =
                 rudderStroke.continueStroke(path, 0, 30, false);
         rudderStroke = null;
