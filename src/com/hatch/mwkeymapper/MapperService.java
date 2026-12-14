@@ -52,6 +52,15 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private boolean mouseFireHeld;
     private boolean spaceFireHeld;
 
+    // v0.36: 함선 조타는 Ctrl+A / Ctrl+D를 누르고 있는 동안만 계속됩니다.
+    // 일반 A/D의 반복 신호가 포커스 양보 중 끊겨도 조타가 멈추지 않도록,
+    // 조합키 상태를 heldKeys와 따로 유지하고 Ctrl이나 A/D를 떼면 해제합니다.
+    private boolean ctrlHeld;
+    private boolean ctrlRudderLeftHeld;
+    private boolean ctrlRudderRightHeld;
+    private int ctrlRudderDirection; // -1 좌타, 0 없음, 1 우타
+    private int lastRudderKeyPressed;
+
     // v0.12 키 캡처 2경로: 접근성 onKeyEvent + 전용 키 캡처 창 dispatchKeyEvent.
     // v0.11은 전체화면 오버레이 자체가 포커스를 가져 영문/숫자 키 표시는 됐지만
     // 주입 제스처가 게임에 적용되지 않았습니다(숫자까지 회귀). 그래서 전체화면
@@ -129,11 +138,6 @@ public class MapperService extends AccessibilityService implements OverlayView.L
 
     // v0.23 연속 드래그 조준 (마우스 직접 캡처로 캡처 끊김 문제 해소)
     private GestureDescription.StrokeDescription aimStroke;
-    // v0.29: A/D 꾹 누르는 동안 조타 버튼에 손가락을 붙인 채 유지
-    private GestureDescription.StrokeDescription rudderStroke;
-    private String rudderStrokeId;
-    private float rudderFingerX;
-    private float rudderFingerY;
     private float aimFingerX;
     private float aimFingerY;
     private final Runnable aimIdleEndRunnable = () -> {
@@ -154,11 +158,13 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 return;
             }
             // 포커스를 잠깐 내리는 동안 키 UP을 놓쳐도 이동이 영원히
-            // 이어지지 않게, 1500ms 넘게 신호가 없는 누른 키는 해제합니다.
+            // 이어지지 않게, 3000ms 넘게 신호가 없는 누른 키는 해제합니다.
+            // Ctrl+A/D 조타 상태는 이 감시 대상이 아니며, Ctrl/A/D를 떼는
+            // 이벤트로만 해제됩니다.
             long nowMs = System.currentTimeMillis();
             heldKeys.removeIf(code -> {
                 Long seen = heldKeySeenAt.get(code);
-                return seen == null || nowMs - seen > 1500;
+                return seen == null || nowMs - seen > 3000;
             });
             try {
                 performHeldActions();
@@ -234,6 +240,42 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         heldKeySeenAt.clear();
         mouseFireHeld = false;
         spaceFireHeld = false;
+        ctrlHeld = false;
+        ctrlRudderLeftHeld = false;
+        ctrlRudderRightHeld = false;
+        ctrlRudderDirection = 0;
+        lastRudderKeyPressed = 0;
+        removeQueuedRudder();
+    }
+
+    private void removeQueuedRudder() {
+        keyQueue.removeIf(q -> q.tags.contains("rudderLeft")
+                || q.tags.contains("rudderRight"));
+    }
+
+    /**
+     * Ctrl+A/D 조합 상태가 바뀔 때 조타 방향을 확정합니다.
+     * 방향이 새로 생기거나 바뀌면 대기 중인 반대쪽 조타를 버리고
+     * 즉시 첫 긴 탭을 실행합니다. 이후 반복은 repeatRunnable이 맡습니다.
+     */
+    private void updateCtrlRudderDirection() {
+        int next = 0;
+        if (ctrlHeld && ctrlRudderLeftHeld && ctrlRudderRightHeld) {
+            next = lastRudderKeyPressed == KeyEvent.KEYCODE_D ? 1 : -1;
+        } else if (ctrlHeld && ctrlRudderLeftHeld) {
+            next = -1;
+        } else if (ctrlHeld && ctrlRudderRightHeld) {
+            next = 1;
+        }
+        if (next == ctrlRudderDirection) {
+            return;
+        }
+        ctrlRudderDirection = next;
+        removeQueuedRudder();
+        if (state == State.PLAY && !Config.MODE_HELI.equals(currentMode())
+                && next != 0) {
+            tapPointLong(next < 0 ? "rudderLeft" : "rudderRight");
+        }
     }
 
     /** 지금 조종 중인 기체 (Config.MODE_SHIP 또는 MODE_HELI). */
@@ -279,8 +321,6 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         aimDx = 0;
         aimDy = 0;
         aimStroke = null;
-        rudderStroke = null;
-        rudderStrokeId = null;
         handler.removeCallbacks(aimIdleEndRunnable);
         lastInputLabel = null;
         handler.removeCallbacks(clearInputLabelRunnable);
@@ -715,6 +755,9 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             case KeyEvent.KEYCODE_SHIFT_LEFT:
             case KeyEvent.KEYCODE_SHIFT_RIGHT:
                 return "Shift";
+            case KeyEvent.KEYCODE_CTRL_LEFT:
+            case KeyEvent.KEYCODE_CTRL_RIGHT:
+                return "Ctrl";
             default:
                 String name = KeyEvent.keyCodeToString(code);
                 return name.startsWith("KEYCODE_") ? name.substring(8) : name;
@@ -927,11 +970,18 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if ("✗취소".equals(resultSuffix) || "✗실패".equals(resultSuffix)
                 || "✗시간초과".equals(resultSuffix)) {
             aimStroke = null; // 취소된 연속 드래그는 다음 움직임에서 재시작
-            rudderStroke = null;
-            rudderStrokeId = null;
         }
         if (resultSuffix != null) {
             showGestureResult(tag, resultSuffix);
+        }
+        // Ctrl+A/D를 계속 누르고 있으면 조타 긴 탭을 바로 이어 붙입니다.
+        // 반복 루프만 기다리면 탭 사이 간격이 벌어져 선회가 끊길 수 있습니다.
+        if ("✓".equals(resultSuffix) && state == State.PLAY
+                && !Config.MODE_HELI.equals(currentMode())
+                && ctrlRudderDirection != 0
+                && (("rudderLeft".equals(tag) && ctrlRudderDirection < 0)
+                || ("rudderRight".equals(tag) && ctrlRudderDirection > 0))) {
+            tapPointLong(ctrlRudderDirection < 0 ? "rudderLeft" : "rudderRight");
         }
         pumpQueue();
     }
@@ -1360,10 +1410,19 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (up) {
             heldKeys.remove(code);
             heldKeySeenAt.remove(code);
-            if ((code == KeyEvent.KEYCODE_A || code == KeyEvent.KEYCODE_D)
-                    && !heldKeys.contains(KeyEvent.KEYCODE_A)
-                    && !heldKeys.contains(KeyEvent.KEYCODE_D)) {
-                endRudderHold();
+            if (code == KeyEvent.KEYCODE_CTRL_LEFT
+                    || code == KeyEvent.KEYCODE_CTRL_RIGHT) {
+                // Ctrl을 떼면 A/D를 계속 누르고 있어도 조타를 멈춥니다.
+                ctrlHeld = false;
+                ctrlRudderLeftHeld = false;
+                ctrlRudderRightHeld = false;
+                updateCtrlRudderDirection();
+            } else if (code == KeyEvent.KEYCODE_A) {
+                ctrlRudderLeftHeld = false;
+                updateCtrlRudderDirection();
+            } else if (code == KeyEvent.KEYCODE_D) {
+                ctrlRudderRightHeld = false;
+                updateCtrlRudderDirection();
             }
             if (code == KeyEvent.KEYCODE_SPACE) {
                 spaceFireHeld = false;
@@ -1374,32 +1433,58 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             return false;
         }
         boolean mapped = isMappedKey(code);
-        if (event.getRepeatCount() > 0) {
-            if (mapped) {
-                heldKeys.add(code);
-                heldKeySeenAt.put(code, System.currentTimeMillis());
+        if (mapped) {
+            heldKeys.add(code);
+            heldKeySeenAt.put(code, System.currentTimeMillis());
+        }
+        // Ctrl+A/D 상태는 최초 입력과 반복 입력 모두에서 갱신합니다.
+        // A/D를 먼저 누른 뒤 Ctrl을 눌러도, Ctrl을 먼저 누른 뒤 A/D를
+        // 눌러도 같은 조합으로 시작됩니다.
+        if (code == KeyEvent.KEYCODE_CTRL_LEFT
+                || code == KeyEvent.KEYCODE_CTRL_RIGHT) {
+            ctrlHeld = true;
+            if (heldKeys.contains(KeyEvent.KEYCODE_A)) {
+                ctrlRudderLeftHeld = true;
             }
+            if (heldKeys.contains(KeyEvent.KEYCODE_D)) {
+                ctrlRudderRightHeld = true;
+            }
+            updateCtrlRudderDirection();
+        } else if (code == KeyEvent.KEYCODE_A || code == KeyEvent.KEYCODE_D) {
+            if (event.getRepeatCount() == 0) {
+                lastRudderKeyPressed = code;
+            }
+            if (ctrlHeld || event.isCtrlPressed()) {
+                ctrlHeld = true;
+                if (code == KeyEvent.KEYCODE_A) {
+                    ctrlRudderLeftHeld = true;
+                } else {
+                    ctrlRudderRightHeld = true;
+                }
+                updateCtrlRudderDirection();
+            }
+        }
+        if (event.getRepeatCount() > 0) {
             return mapped;
         }
         long now = System.currentTimeMillis();
         Long last = lastAcceptedDownAt.get(code);
         boolean duplicate = last != null && now - last < 60;
-        if (mapped) {
-            heldKeys.add(code);
-            heldKeySeenAt.put(code, now);
-        }
         if (!duplicate && mapped) {
-            // 진단: 어느 경로로 왔는지 라벨에 표시 (예: W·오버레이, ㅈ→W·접근성)
+            // 진단: 어느 경로로 왔는지 라벨에 표시 (예: Ctrl+A·오버레이)
             // 볼륨 키 같은 미매핑 키는 라벨을 덮지 않게 표시하지 않습니다.
+            String displayName = keyDisplayName(code);
+            if ((code == KeyEvent.KEYCODE_A || code == KeyEvent.KEYCODE_D)
+                    && ctrlHeld && ctrlRudderDirection != 0) {
+                displayName = "Ctrl+" + displayName;
+            }
             if (unicodeChar >= 0x3131 && unicodeChar <= 0x318E) {
-                showInputLabel(unicodeChar + "→" + keyDisplayName(code) + "·" + source);
+                showInputLabel(unicodeChar + "→" + displayName + "·" + source);
             } else {
-                showInputLabel(keyDisplayName(code) + "·" + source);
+                showInputLabel(displayName + "·" + source);
             }
-            if (mapped) {
-                lastAcceptedDownAt.put(code, now);
-                performKeyPress(code);
-            }
+            lastAcceptedDownAt.put(code, now);
+            performKeyPress(code);
         }
         return mapped;
     }
@@ -1420,6 +1505,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             case KeyEvent.KEYCODE_SPACE:
             case KeyEvent.KEYCODE_SHIFT_LEFT:
             case KeyEvent.KEYCODE_SHIFT_RIGHT:
+            case KeyEvent.KEYCODE_CTRL_LEFT:
+            case KeyEvent.KEYCODE_CTRL_RIGHT:
             case KeyEvent.KEYCODE_1:
             case KeyEvent.KEYCODE_2:
             case KeyEvent.KEYCODE_3:
@@ -1507,6 +1594,12 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 break;
             case KeyEvent.KEYCODE_A:
             case KeyEvent.KEYCODE_D:
+                // 함선 조타는 Ctrl+A/D 조합일 때만 시작합니다.
+                // 헬기에서는 기존처럼 A/D 조이스틱으로 동작합니다.
+                if (heli || ctrlRudderDirection != 0) {
+                    performMovementOnce();
+                }
+                break;
             case KeyEvent.KEYCODE_W:
             case KeyEvent.KEYCODE_S:
                 performMovementOnce();
@@ -1530,66 +1623,13 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 tapPointLong("altitudeDown");
             }
         }
-        if (heldKeys.contains(KeyEvent.KEYCODE_W) || heldKeys.contains(KeyEvent.KEYCODE_A)
-                || heldKeys.contains(KeyEvent.KEYCODE_S) || heldKeys.contains(KeyEvent.KEYCODE_D)) {
+        if (heldKeys.contains(KeyEvent.KEYCODE_W)
+                || heldKeys.contains(KeyEvent.KEYCODE_S)
+                || ctrlRudderDirection != 0
+                || (heli && (heldKeys.contains(KeyEvent.KEYCODE_A)
+                || heldKeys.contains(KeyEvent.KEYCODE_D)))) {
             performMovementOnce();
         }
-    }
-
-    private void holdRudder(String id) {
-        // 실행 중/대기 중이면 스트로크를 진행시키지 않습니다.
-        // 진행시킨 뒤 큐 중복 방지에 버려지면 연결이 끊겨 선회가 멈춥니다.
-        if (runningTags.contains(id)) {
-            return;
-        }
-        for (QueuedGesture q : keyQueue) {
-            if (q.tags.contains(id)) {
-                return;
-            }
-        }
-        if (rudderStroke != null && !id.equals(rudderStrokeId)) {
-            endRudderHold();
-        }
-        float[] p = Config.point(this, Config.MODE_SHIP, id);
-        Point s = screenSize();
-        Path path = new Path();
-        // 연속 구간은 이전 구간 끝점에서 시작해야 합니다. 버튼 안에서
-        // 미세하게 왕복하며 손가락이 붙은 상태를 유지합니다.
-        float cx = p[0] * s.x;
-        float cy = p[1] * s.y;
-        float startX = rudderStroke == null ? cx : rudderFingerX;
-        float startY = rudderStroke == null ? cy : rudderFingerY;
-        float endX = cx + (startX <= cx ? 3f : -3f);
-        path.moveTo(startX, startY);
-        path.lineTo(endX, cy);
-        rudderFingerX = endX;
-        rudderFingerY = cy;
-        GestureDescription.StrokeDescription stroke = rudderStroke == null
-                ? new GestureDescription.StrokeDescription(path, 0, 80, true)
-                : rudderStroke.continueStroke(path, 0, 80, true);
-        rudderStroke = stroke;
-        rudderStrokeId = id;
-        GestureDescription g = new GestureDescription.Builder()
-                .addStroke(stroke)
-                .build();
-        enqueueKey(g, id);
-    }
-
-    private void endRudderHold() {
-        if (rudderStroke == null) {
-            return;
-        }
-        Path path = new Path();
-        path.moveTo(rudderFingerX, rudderFingerY);
-        path.lineTo(rudderFingerX, rudderFingerY);
-        GestureDescription.StrokeDescription end =
-                rudderStroke.continueStroke(path, 0, 30, false);
-        rudderStroke = null;
-        rudderStrokeId = null;
-        GestureDescription g = new GestureDescription.Builder()
-                .addStroke(end)
-                .build();
-        enqueueKey(g, "rudderEnd");
     }
 
     private void performMovementOnce() {
@@ -1597,8 +1637,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (!heli) {
             if (heldKeys.contains(KeyEvent.KEYCODE_W)) tapThrottle(true);
             if (heldKeys.contains(KeyEvent.KEYCODE_S)) tapThrottle(false);
-            if (heldKeys.contains(KeyEvent.KEYCODE_A)) tapPointLong("rudderLeft");
-            if (heldKeys.contains(KeyEvent.KEYCODE_D)) tapPointLong("rudderRight");
+            if (ctrlRudderDirection < 0) tapPointLong("rudderLeft");
+            if (ctrlRudderDirection > 0) tapPointLong("rudderRight");
             return;
         }
         // 헬기: 조이스틱 중심에서 방향으로 스와이프 (대각선 지원)

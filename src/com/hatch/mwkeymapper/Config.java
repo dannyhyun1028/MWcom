@@ -56,8 +56,8 @@ public final class Config {
         // 위/아래 셰브론 = 속도 단계, 좌/우 화살표 = 조타.
         SHIP_POINTS.add(new PointDef(MODE_SHIP, "throttleUp", "W", "스로틀 위로", GROUP_MOVE, 0.135f, 0.625f));
         SHIP_POINTS.add(new PointDef(MODE_SHIP, "throttleDown", "S", "스로틀 아래로", GROUP_MOVE, 0.135f, 0.805f));
-        SHIP_POINTS.add(new PointDef(MODE_SHIP, "rudderLeft", "A", "좌타", GROUP_MOVE, 0.038f, 0.710f));
-        SHIP_POINTS.add(new PointDef(MODE_SHIP, "rudderRight", "D", "우타", GROUP_MOVE, 0.237f, 0.710f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "rudderLeft", "Ctrl+A", "좌타", GROUP_MOVE, 0.038f, 0.710f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "rudderRight", "Ctrl+D", "우타", GROUP_MOVE, 0.237f, 0.710f));
         SHIP_POINTS.add(new PointDef(MODE_SHIP, "weapon1", "1", "함선 무기1", GROUP_WEAPON, 0.852f, 0.652f));
         SHIP_POINTS.add(new PointDef(MODE_SHIP, "weapon2", "2", "함선 무기2", GROUP_WEAPON, 0.809f, 0.786f));
         SHIP_POINTS.add(new PointDef(MODE_SHIP, "weapon3", "3", "함선 무기3", GROUP_WEAPON, 0.841f, 0.920f));
