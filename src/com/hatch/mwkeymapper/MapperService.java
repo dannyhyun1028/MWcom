@@ -864,7 +864,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         long settleMs;
         if (current.dropKeyFocus) {
-            settleMs = 40; // 게임으로 포커스가 넘어갈 시간
+            settleMs = 25; // 게임으로 포커스가 넘어갈 시간
         } else if (passAlreadyOn) {
             settleMs = 0; // 이미 투과 상태면 대기 없이 바로 실행
         } else {
@@ -947,7 +947,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
 
     private void tapPoint(String id, boolean dropKeyFocus) {
         float[] p = Config.point(this, currentMode(), id);
-        enqueueKey(tapGesture(p[0], p[1], 60), id, dropKeyFocus);
+        enqueueKey(tapGesture(p[0], p[1], 40), id, dropKeyFocus);
     }
 
     /** 길게 눌러야 먹는 버튼용 (조타/고도 등). v0.14: 조준을 오래 막지 않게 200ms. */
@@ -966,7 +966,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private void tapThrottle(boolean up) {
         String id = up ? "throttleUp" : "throttleDown";
         float[] p = Config.point(this, Config.MODE_SHIP, id);
-        enqueueKey(tapGesture(p[0], p[1], 50), id);
+        enqueueKey(tapGesture(p[0], p[1], 40), id);
     }
 
     /** 좌클릭/Space를 누르고 있는 동안의 사격 반복 (조준보다 낮은 우선순위). */
@@ -1529,6 +1529,16 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     }
 
     private void holdRudder(String id) {
+        // 실행 중/대기 중이면 스트로크를 진행시키지 않습니다.
+        // 진행시킨 뒤 큐 중복 방지에 버려지면 연결이 끊겨 선회가 멈춥니다.
+        if (runningTags.contains(id)) {
+            return;
+        }
+        for (QueuedGesture q : keyQueue) {
+            if (q.tags.contains(id)) {
+                return;
+            }
+        }
         if (rudderStroke != null && !id.equals(rudderStrokeId)) {
             endRudderHold();
         }
