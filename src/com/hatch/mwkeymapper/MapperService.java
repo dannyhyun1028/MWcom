@@ -692,37 +692,64 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         pumpQueue();
     }
 
+    private QueuedGesture mergeBatch(java.util.List<QueuedGesture> batch) {
+        if (batch.isEmpty()) {
+            return null;
+        }
+        if (batch.size() == 1) {
+            return batch.get(0);
+        }
+        GestureDescription.Builder builder = new GestureDescription.Builder();
+        boolean drop = false;
+        String tag = "aim";
+        for (QueuedGesture q : batch) {
+            for (int i = 0; i < q.gesture.getStrokeCount(); i++) {
+                builder.addStroke(q.gesture.getStroke(i));
+            }
+            drop = drop || q.dropKeyFocus;
+            if (!"aim".equals(q.tag)) {
+                tag = q.tag;
+            }
+        }
+        return new QueuedGesture(builder.build(), tag, drop);
+    }
+
     private void pumpQueue() {
         if (dispatching) {
             return;
         }
-        // v0.19: 제스처 사이 4ms는 오버레이를 터치 가능 상태로 둬서
+        // v0.16: 제스처 사이 8ms는 오버레이를 터치 가능 상태로 둬서
         // 마우스 이동/클릭을 캡처할 틈을 만듭니다. 투과를 계속 유지하면
         // 그 동안 마우스 입력이 앱에 닿지 않아 시점/클릭이 죽습니다.
         long sinceFinish = System.currentTimeMillis() - lastGestureFinishAt;
-        if (lastGestureFinishAt > 0 && sinceFinish < 4) {
+        if (lastGestureFinishAt > 0 && sinceFinish < 8) {
             if (!pumpScheduled) {
                 pumpScheduled = true;
                 handler.postDelayed(() -> {
                     pumpScheduled = false;
                     pumpQueue();
-                }, 4 - sinceFinish);
+                }, 8 - sinceFinish);
             }
             return;
         }
-        QueuedGesture next = null;
-        // v0.19: 조준을 키 반복보다 먼저 실행해 시점 딜레이를 줄입니다.
+        // v0.20: 시점 스와이프와 키 탭을 한 제스처의 여러 손가락으로
+        // 동시에 쏩니다. 번갈아 쏘면 서로를 막아 둘 다 딜레이가 생깁니다.
+        java.util.List<QueuedGesture> batch = new java.util.ArrayList<>();
         if (aimReady) {
-            next = buildAimGesture();
+            QueuedGesture aim = buildAimGesture();
             aimReady = false;
+            if (aim != null) {
+                batch.add(aim);
+            }
         }
-        if (next == null) {
-            next = keyQueue.poll();
+        while (batch.size() < 4 && !keyQueue.isEmpty()) {
+            batch.add(keyQueue.poll());
         }
-        if (next == null) {
-            next = pendingFire;
+        if (batch.size() < 4 && pendingFire != null) {
+            batch.add(pendingFire);
             pendingFire = null;
         }
+        QueuedGesture next = mergeBatch(batch);
         if (next == null) {
             // 실행할 게 없으면 패스스루/포커스를 반드시 복원합니다.
             setTouchPassThrough(false);
@@ -747,13 +774,13 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         long settleMs;
         if (current.dropKeyFocus) {
-            settleMs = 40; // 게임으로 포커스가 넘어갈 시간
+            settleMs = 60; // 게임으로 포커스가 넘어갈 시간
         } else if (passAlreadyOn) {
             settleMs = 0; // 이미 투과 상태면 대기 없이 바로 실행
         } else {
             // v0.15: 5ms는 투과 전환이 반영되기 전에 제스처가 나가
             // 오버레이가 마우스 제스처를 삼켰습니다(실기기 확인). 15ms로 복원.
-            settleMs = 10;
+            settleMs = 15;
         }
         handler.postDelayed(() -> {
             if (generation != gestureGeneration) {
@@ -879,7 +906,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (!aimFlushScheduled) {
             aimFlushScheduled = true;
             // v0.14: 플러시 간격 16ms -> 8ms (시점 끊김 개선)
-            handler.postDelayed(this::flushAim, 4);
+            handler.postDelayed(this::flushAim, 8);
         }
     }
 
@@ -912,7 +939,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         path.moveTo(clamp(cx, 0, s.x - 1), clamp(cy, 0, s.y - 1));
         path.lineTo(clamp(cx + d[0], 0, s.x - 1), clamp(cy + d[1], 0, s.y - 1));
         GestureDescription g = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, 16))
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 20))
                 .build();
         return new QueuedGesture(g, "aim");
     }

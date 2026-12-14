@@ -1,1 +1,1 @@
-{"versionCode": 19, "versionName": "0.19", "apkB64Url": "https://raw.githubusercontent.com/dannyhyun1028/MWcom/main/releases/MW-KeyMapper-v0.19.apk.b64", "sha256": "fe93ca3d642304b79b84e67d952ddcb4ead5c56caf35150169f70966a320062c", "notes": "정중앙 스와이프 복귀, 시점 딜레이 축소. Play 프로텍트 차단으로 수동 설치 필요"}
+{"versionCode": 20, "versionName": "0.20", "apkB64Url": "https://raw.githubusercontent.com/dannyhyun1028/MWcom/main/releases/MW-KeyMapper-v0.20.apk.b64", "sha256": "511c1bd64ffbf6fd9aee08cc431c3bde0d9fa9cd0f8020aa8646d91eb3e8e4f5", "notes": "시점과 키 동시 주입으로 딜레이 개선. Play 프로텍트 차단으로 수동 설치 필요"}
