@@ -25,8 +25,6 @@ public class MainActivity extends Activity {
 
     private TextView statusText;
     private TextView sensText;
-    private Button shipBtn;
-    private Button heliBtn;
     private TextView updateStatus;
     private Button allowUpdateBtn;
 
@@ -42,7 +40,7 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("MW 키매퍼 v0.3");
+        title.setText("MW 키매퍼 v0.4");
         title.setTextSize(26f);
         root.addView(title);
 
@@ -63,31 +61,16 @@ public class MainActivity extends Activity {
         restricted.setPadding(0, dp(2), 0, dp(10));
         root.addView(restricted);
 
-        // 모드 선택: 큰 버튼 2개
-        TextView modeLabel = new TextView(this);
-        modeLabel.setText("모드 선택");
-        modeLabel.setTextSize(16f);
-        root.addView(modeLabel);
-
-        LinearLayout modeRow = new LinearLayout(this);
-        modeRow.setOrientation(LinearLayout.HORIZONTAL);
-        shipBtn = new Button(this);
-        shipBtn.setText("🚢 함선");
-        shipBtn.setTextSize(19f);
-        shipBtn.setOnClickListener(v -> setMode(Config.MODE_SHIP));
-        heliBtn = new Button(this);
-        heliBtn.setText("🚁 헬기");
-        heliBtn.setTextSize(19f);
-        heliBtn.setOnClickListener(v -> setMode(Config.MODE_HELI));
-        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(
-                0, dp(60), 1f);
-        half.setMargins(0, dp(6), dp(6), dp(6));
-        modeRow.addView(shipBtn, half);
-        LinearLayout.LayoutParams half2 = new LinearLayout.LayoutParams(
-                0, dp(60), 1f);
-        half2.setMargins(dp(6), dp(6), 0, dp(6));
-        modeRow.addView(heliBtn, half2);
-        root.addView(modeRow, matchWrap());
+        // 조종 방법 설명 (모드 선택 없음: 함선이 기본, 헬기는 출격/복귀)
+        TextView howTo = new TextView(this);
+        howTo.setText("조종 방법\n"
+                + "• 기본은 🚢 함선 조종입니다. 따로 모드를 고를 필요 없어요.\n"
+                + "• E를 누르면 헬기가 출격하고 헬기 조종으로 바뀌고, "
+                + "헬기에서 E를 다시 누르면 함선으로 복귀합니다.\n"
+                + "• 헬기가 격추됐거나 상태가 어긋나면 F2로 함선/헬기 상태를 맞춰주세요.");
+        howTo.setTextSize(16f);
+        howTo.setPadding(0, dp(6), 0, dp(6));
+        root.addView(howTo);
 
         // 가장 큰 시작 버튼
         Button startBtn = new Button(this);
@@ -142,8 +125,10 @@ public class MainActivity extends Activity {
         root.addView(subRow, matchWrap());
 
         TextView editHint = new TextView(this);
-        editHint.setText("위치 맞추기: 점마다 'W 속도+'처럼 키 이름이 붙어 있어요. "
-                + "점을 실제 게임 버튼 위치로 드래그하고, 다 되면 화면 아래 큰 ▶ 시작하기를 누르세요.\n"
+        editHint.setText("위치 맞추기: 함선 점과 헬기 점이 한 화면에 같이 나와요. "
+                + "점마다 'W 속도+', '1 헬기 무기1'처럼 키 이름이 붙어 있으니, "
+                + "실제 게임 버튼 위치로 드래그하고 다 되면 화면 아래 큰 ▶ 시작하기를 누르세요. "
+                + "점이 많으면 위쪽 전체/함선만/헬기만 칩으로 걸러서 볼 수 있어요.\n"
                 + "함선마다 무장이 달라서 무기 점은 1~7까지 넉넉히 뒀어요. "
                 + "없는 무장은 점을 안 맞춰도 되고, 그 키를 안 누르면 됩니다.");
         root.addView(editHint);
@@ -246,29 +231,20 @@ public class MainActivity extends Activity {
         sb.append("• 마우스 이동 — 조준/카메라\n");
         sb.append("• 좌클릭 사격 (누르고 있으면 반복), 우클릭/Shift 쌍안경\n");
         sb.append("• 휠 위/아래 — 무기1/무기2\n");
-        sb.append("• F3 시작/끄기, F2 함선/헬기 바꾸기\n");
+        sb.append("• F3 시작/끄기, F2 함선/헬기 상태 보정 (탭 없이 상태만)\n");
+        sb.append("• E 헬기 출격/함선 복귀 (조종 상태도 같이 전환)\n");
         sb.append("• 화면 위 MW 버튼: 탭=시작/끄기, 길게=위치 맞추기\n\n");
-        sb.append("[🚢 함선 점]\n");
+        sb.append("[🚢 함선 점 — 기본 조종]\n");
         for (Config.PointDef p : Config.SHIP_POINTS) {
             sb.append("• ").append(p.label()).append("\n");
         }
-        sb.append("• Space 사격 (좌클릭 사격 점과 같음), F 소모품2\n\n");
-        sb.append("[🚁 헬기 점]\n");
+        sb.append("• Space 함선 사격 (좌클릭 점과 같음), F 소모품2\n\n");
+        sb.append("[🚁 헬기 점 — E 출격 후 조종]\n");
         for (Config.PointDef p : Config.HELI_POINTS) {
             sb.append("• ").append(p.label()).append("\n");
         }
         sb.append("\n없는 무장은 그 키를 안 누르면 됩니다.");
         return sb.toString();
-    }
-
-    private void setMode(String mode) {
-        if (MapperService.instance != null
-                && !mode.equals(MapperService.instance.currentMode())) {
-            MapperService.instance.toggleMode();
-        } else {
-            Config.setMode(this, mode);
-        }
-        refresh();
     }
 
     private void startGame() {
@@ -332,7 +308,10 @@ public class MainActivity extends Activity {
         if (MapperService.instance != null) {
             switch (MapperService.instance.getState()) {
                 case PLAY:
-                    stateLabel = "플레이 중 (MW 끄기 버튼/F3으로 끄기)";
+                    stateLabel = "플레이 중 — "
+                            + (Config.MODE_HELI.equals(MapperService.instance.currentMode())
+                                    ? "🚁 헬기 조종 중" : "🚢 함선 조종 중")
+                            + " (MW 끄기 버튼/F3으로 끄기)";
                     break;
                 case EDIT:
                     stateLabel = "위치 맞추는 중";
@@ -343,13 +322,6 @@ public class MainActivity extends Activity {
         }
         statusText.setText((enabled ? "✅ 접근성 켜짐" : "❌ 접근성 꺼짐 — 아래 버튼으로 켜주세요")
                 + "\n현재 상태: " + stateLabel);
-        boolean heli = Config.MODE_HELI.equals(Config.mode(this));
-        shipBtn.setBackgroundColor(heli ? Color.rgb(229, 231, 235) : Color.rgb(37, 99, 235));
-        shipBtn.setTextColor(heli ? Color.BLACK : Color.WHITE);
-        shipBtn.setText(heli ? "🚢 함선" : "🚢 함선 ✓");
-        heliBtn.setBackgroundColor(heli ? Color.rgb(37, 99, 235) : Color.rgb(229, 231, 235));
-        heliBtn.setTextColor(heli ? Color.WHITE : Color.BLACK);
-        heliBtn.setText(heli ? "🚁 헬기 ✓" : "🚁 헬기");
     }
 
     public void refreshUpdateUi() {

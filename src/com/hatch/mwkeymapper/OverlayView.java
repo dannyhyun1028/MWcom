@@ -12,8 +12,9 @@ import android.view.View;
 /**
  * 전체 화면 투명 오버레이.
  * - 플레이 모드: 마우스 이동/클릭/휠을 받아 서비스로 전달 (터치는 여기서 소비됨)
- * - 편집 모드: 키 라벨이 붙은 색상 점을 표시하고 드래그로 위치 조정.
- *   아래쪽에 큰 [▶ 시작하기] [함선/헬기] [끄기] 버튼 바가 있습니다.
+ * - 편집 모드: 함선 점과 헬기 점을 한 화면에 표시하고 드래그로 위치 조정.
+ *   위쪽 칩(전체/함선/헬기)은 배치할 때 보기 편하라고 거르는 용도일 뿐,
+ *   플레이 모드 선택이 아닙니다. 아래쪽에 큰 [▶ 시작하기] [끄기] 버튼 바가 있습니다.
  */
 public class OverlayView extends View {
 
@@ -29,21 +30,29 @@ public class OverlayView extends View {
         void onEditStart();
 
         void onEditStop();
-
-        void onEditToggleMode();
     }
 
-    // 그룹 색상: 이동=파랑, 무기=주황/빨강, 기타=초록
-    private static final int[] GROUP_COLORS = {
+    // 편집 화면 점 필터 (플레이 모드 아님)
+    public static final int FILTER_ALL = 0;
+    public static final int FILTER_SHIP = 1;
+    public static final int FILTER_HELI = 2;
+
+    // 함선 점 색상: 이동=파랑, 무기=주황, 기타=초록
+    private static final int[] SHIP_COLORS = {
             Color.rgb(41, 121, 255),
             Color.rgb(255, 87, 34),
             Color.rgb(34, 197, 94),
     };
-    private static final String[] GROUP_NAMES = {"이동", "무기", "기타"};
+    // 헬기 점 색상: 이동=보라, 무기=자홍, 기타=청록 (함선 점과 구분)
+    private static final int[] HELI_COLORS = {
+            Color.rgb(147, 51, 234),
+            Color.rgb(219, 39, 119),
+            Color.rgb(13, 148, 136),
+    };
 
     private Listener listener;
     private boolean editMode;
-    private String mode = Config.MODE_SHIP;
+    private int filter = FILTER_ALL;
 
     private float lastHoverX = -1f;
     private float lastHoverY = -1f;
@@ -85,12 +94,27 @@ public class OverlayView extends View {
         this.listener = listener;
     }
 
-    public void setEditMode(boolean editMode, String mode) {
+    public void setEditMode(boolean editMode) {
         this.editMode = editMode;
-        this.mode = mode;
         lastHoverX = -1f;
         lastHoverY = -1f;
         invalidate();
+    }
+
+    /** 지금 편집 화면에 보이는 점들 (필터 적용). */
+    public java.util.List<Config.PointDef> visiblePoints() {
+        java.util.List<Config.PointDef> out = new java.util.ArrayList<>();
+        for (Config.PointDef def : Config.allPoints()) {
+            if (filter == FILTER_SHIP && !Config.MODE_SHIP.equals(def.context)) continue;
+            if (filter == FILTER_HELI && !Config.MODE_HELI.equals(def.context)) continue;
+            out.add(def);
+        }
+        return out;
+    }
+
+    private int colorFor(Config.PointDef def) {
+        return Config.MODE_HELI.equals(def.context)
+                ? HELI_COLORS[def.group] : SHIP_COLORS[def.group];
     }
 
     public void refresh() {
@@ -105,25 +129,32 @@ public class OverlayView extends View {
     private RectF startBtnRect() {
         float h = barHeight();
         return new RectF(dp(16), getHeight() - h + dp(10),
-                getWidth() * 0.46f, getHeight() - dp(10));
-    }
-
-    private RectF modeBtnRect() {
-        float h = barHeight();
-        return new RectF(getWidth() * 0.48f, getHeight() - h + dp(10),
-                getWidth() * 0.74f, getHeight() - dp(10));
+                getWidth() * 0.68f, getHeight() - dp(10));
     }
 
     private RectF stopBtnRect() {
         float h = barHeight();
-        return new RectF(getWidth() * 0.76f, getHeight() - h + dp(10),
+        return new RectF(getWidth() * 0.70f, getHeight() - h + dp(10),
                 getWidth() - dp(16), getHeight() - dp(10));
+    }
+
+    // 필터 칩 (전체/함선/헬기) — 배너 아래 오른쪽
+    private RectF chipRect(int index) {
+        float chipW = dp(92);
+        float chipH = dp(40);
+        float top = dp(52) + dp(82);
+        float right = getWidth() - dp(16) - (2 - index) * (chipW + dp(8));
+        return new RectF(right - chipW, top, right, top + chipH);
     }
 
     private void drawButton(Canvas canvas, RectF r, int color, String text) {
         btnPaint.setColor(color);
         canvas.drawRoundRect(r, dp(14), dp(14), btnPaint);
         btnTextPaint.setTextSize(dp(20));
+        while (btnTextPaint.measureText(text) > r.width() - dp(12)
+                && btnTextPaint.getTextSize() > dp(11)) {
+            btnTextPaint.setTextSize(btnTextPaint.getTextSize() - dp(1));
+        }
         Paint.FontMetrics fm = btnTextPaint.getFontMetrics();
         float ty = r.centerY() - (fm.ascent + fm.descent) / 2f;
         canvas.drawText(text, r.centerX(), ty, btnTextPaint);
@@ -147,24 +178,33 @@ public class OverlayView extends View {
         textPaint.setTextAlign(Paint.Align.LEFT);
         textPaint.setFakeBoldText(true);
         textPaint.setTextSize(dp(19));
-        String modeName = Config.MODE_HELI.equals(mode) ? "헬기" : "함선";
-        canvas.drawText("위치 맞추기 (" + modeName + " 모드)", dp(20), bannerTop + dp(28), textPaint);
+        canvas.drawText("위치 맞추기 (함선+헬기 통합)", dp(20), bannerTop + dp(28), textPaint);
         textPaint.setFakeBoldText(false);
         textPaint.setTextSize(dp(16));
-        canvas.drawText("점을 실제 버튼 위치로 드래그하세요. 다 되면 아래 ▶ 시작하기를 누르세요.",
+        canvas.drawText("🚢 함선 점과 🚁 헬기 점을 실제 버튼 위치로 드래그하세요. 다 되면 아래 ▶ 시작하기!",
                 dp(20), bannerTop + dp(56), textPaint);
 
         // 범례 (오른쪽 위)
         textPaint.setTextSize(dp(15));
+        String[] legend = {"🚢 함선 점", "🚁 헬기 점"};
+        int[] legendColors = {SHIP_COLORS[1], HELI_COLORS[1]};
         float legendX = w - dp(20);
-        for (int i = GROUP_NAMES.length - 1; i >= 0; i--) {
-            String name = GROUP_NAMES[i];
-            float tw = textPaint.measureText(name);
+        for (int i = legend.length - 1; i >= 0; i--) {
+            float tw = textPaint.measureText(legend[i]);
             legendX -= tw;
-            canvas.drawText(name, legendX, bannerTop + dp(28), textPaint);
-            dotPaint.setColor(GROUP_COLORS[i]);
+            canvas.drawText(legend[i], legendX, bannerTop + dp(28), textPaint);
+            dotPaint.setColor(legendColors[i]);
             canvas.drawCircle(legendX - dp(13), bannerTop + dp(22), dp(8), dotPaint);
             legendX -= dp(42);
+        }
+
+        // 필터 칩: 배치할 때 점이 많으면 걸러 보기 (플레이 모드 선택 아님)
+        String[] chipNames = {"전체 점", "🚢 함선만", "🚁 헬기만"};
+        for (int i = 0; i < chipNames.length; i++) {
+            boolean selected = filter == i;
+            drawButton(canvas, chipRect(i),
+                    selected ? Color.rgb(37, 99, 235) : Color.argb(200, 55, 65, 81),
+                    chipNames[i]);
         }
 
         // 점 + 키 라벨
@@ -172,11 +212,11 @@ public class OverlayView extends View {
         ringPaint.setStrokeWidth(dp(2));
         textPaint.setTextSize(dp(15));
         textPaint.setFakeBoldText(true);
-        for (Config.PointDef def : Config.pointsFor(mode)) {
-            float[] p = Config.point(getContext(), mode, def.id);
+        for (Config.PointDef def : visiblePoints()) {
+            float[] p = Config.point(getContext(), def.context, def.id);
             float x = p[0] * w;
             float y = p[1] * h;
-            dotPaint.setColor(GROUP_COLORS[def.group]);
+            dotPaint.setColor(colorFor(def));
             canvas.drawCircle(x, y, dotR, dotPaint);
             canvas.drawCircle(x, y, dotR, ringPaint);
 
@@ -220,9 +260,7 @@ public class OverlayView extends View {
         // 하단 버튼 바
         barPaint.setColor(Color.argb(235, 16, 24, 32));
         canvas.drawRect(0, h - barHeight(), w, h, barPaint);
-        drawButton(canvas, startBtnRect(), Color.rgb(22, 163, 74), "▶ 시작하기");
-        drawButton(canvas, modeBtnRect(), Color.rgb(37, 99, 235),
-                Config.MODE_HELI.equals(mode) ? "함선으로 바꾸기" : "헬기로 바꾸기");
+        drawButton(canvas, startBtnRect(), Color.rgb(22, 163, 74), "▶ 시작하기 (함선부터)");
         drawButton(canvas, stopBtnRect(), Color.rgb(75, 85, 99), "끄기");
     }
 
@@ -285,14 +323,18 @@ public class OverlayView extends View {
             float x = event.getX();
             float y = event.getY();
             if (action == MotionEvent.ACTION_DOWN) {
+                // 필터 칩 터치 우선 처리
+                for (int i = 0; i < 3; i++) {
+                    if (chipRect(i).contains(x, y)) {
+                        filter = i;
+                        invalidate();
+                        return true;
+                    }
+                }
                 // 하단 버튼 바 터치/클릭 우선 처리
                 if (listener != null) {
                     if (startBtnRect().contains(x, y)) {
                         listener.onEditStart();
-                        return true;
-                    }
-                    if (modeBtnRect().contains(x, y)) {
-                        listener.onEditToggleMode();
                         return true;
                     }
                     if (stopBtnRect().contains(x, y)) {

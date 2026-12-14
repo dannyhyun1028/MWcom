@@ -19,6 +19,7 @@ public final class Config {
     private static final String PREFS = "mw_keymapper";
 
     public static final class PointDef {
+        public final String context; // MODE_SHIP 또는 MODE_HELI (점이 속한 조종 상태)
         public final String id;
         public final String key;   // 누르는 키 (예: "W", "1", "좌클릭")
         public final String name;  // 동작 이름 (예: "속도+")
@@ -26,7 +27,8 @@ public final class Config {
         public final float defX;
         public final float defY;
 
-        PointDef(String id, String key, String name, int group, float defX, float defY) {
+        PointDef(String context, String id, String key, String name, int group, float defX, float defY) {
+            this.context = context;
             this.id = id;
             this.key = key;
             this.name = name;
@@ -49,43 +51,43 @@ public final class Config {
     public static final List<PointDef> HELI_POINTS = new ArrayList<>();
 
     static {
-        // ---- 함선 (19개) ----
-        SHIP_POINTS.add(new PointDef("throttleUp", "W", "속도+", GROUP_MOVE, 0.184f, 0.652f));
-        SHIP_POINTS.add(new PointDef("throttleDown", "S", "속도-", GROUP_MOVE, 0.184f, 0.932f));
-        SHIP_POINTS.add(new PointDef("rudderLeft", "A", "좌타", GROUP_MOVE, 0.072f, 0.786f));
-        SHIP_POINTS.add(new PointDef("rudderRight", "D", "우타", GROUP_MOVE, 0.274f, 0.786f));
-        SHIP_POINTS.add(new PointDef("weapon1", "1", "무기1", GROUP_WEAPON, 0.852f, 0.652f));
-        SHIP_POINTS.add(new PointDef("weapon2", "2", "무기2", GROUP_WEAPON, 0.809f, 0.786f));
-        SHIP_POINTS.add(new PointDef("weapon3", "3", "무기3", GROUP_WEAPON, 0.841f, 0.920f));
-        SHIP_POINTS.add(new PointDef("weapon4", "4", "무기4", GROUP_WEAPON, 0.929f, 0.920f));
-        SHIP_POINTS.add(new PointDef("weapon5", "5", "무기5", GROUP_WEAPON, 0.790f, 0.855f));
-        SHIP_POINTS.add(new PointDef("weapon6", "6", "무기6", GROUP_WEAPON, 0.715f, 0.700f));
-        SHIP_POINTS.add(new PointDef("weapon7", "7", "무기7", GROUP_WEAPON, 0.655f, 0.620f));
-        SHIP_POINTS.add(new PointDef("fire", "좌클릭", "사격", GROUP_WEAPON, 0.882f, 0.786f));
-        SHIP_POINTS.add(new PointDef("binoculars", "Shift", "쌍안경", GROUP_OTHER, 0.779f, 0.670f));
-        SHIP_POINTS.add(new PointDef("view", "Q", "시점", GROUP_OTHER, 0.739f, 0.908f));
-        SHIP_POINTS.add(new PointDef("heli", "E", "헬기", GROUP_OTHER, 0.790f, 0.920f));
-        SHIP_POINTS.add(new PointDef("aircraft", "R", "항공기", GROUP_OTHER, 0.929f, 0.855f));
-        SHIP_POINTS.add(new PointDef("consumable1", "Z", "소모품1", GROUP_OTHER, 0.110f, 0.494f));
-        SHIP_POINTS.add(new PointDef("consumable2", "X", "소모품2", GROUP_OTHER, 0.178f, 0.494f));
-        SHIP_POINTS.add(new PointDef("consumable3", "C", "소모품3", GROUP_OTHER, 0.246f, 0.494f));
+        // ---- 함선 점 (19개, 기본 조종) ----
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "throttleUp", "W", "속도+", GROUP_MOVE, 0.184f, 0.652f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "throttleDown", "S", "속도-", GROUP_MOVE, 0.184f, 0.932f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "rudderLeft", "A", "좌타", GROUP_MOVE, 0.072f, 0.786f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "rudderRight", "D", "우타", GROUP_MOVE, 0.274f, 0.786f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "weapon1", "1", "함선 무기1", GROUP_WEAPON, 0.852f, 0.652f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "weapon2", "2", "함선 무기2", GROUP_WEAPON, 0.809f, 0.786f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "weapon3", "3", "함선 무기3", GROUP_WEAPON, 0.841f, 0.920f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "weapon4", "4", "함선 무기4", GROUP_WEAPON, 0.929f, 0.920f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "weapon5", "5", "함선 무기5", GROUP_WEAPON, 0.790f, 0.855f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "weapon6", "6", "함선 무기6", GROUP_WEAPON, 0.715f, 0.700f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "weapon7", "7", "함선 무기7", GROUP_WEAPON, 0.655f, 0.620f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "fire", "좌클릭", "함선 사격", GROUP_WEAPON, 0.882f, 0.786f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "binoculars", "Shift", "함선 쌍안경", GROUP_OTHER, 0.779f, 0.670f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "view", "Q", "함선 시점", GROUP_OTHER, 0.739f, 0.908f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "heli", "E", "헬기 출격", GROUP_OTHER, 0.790f, 0.920f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "aircraft", "R", "항공기 출격", GROUP_OTHER, 0.929f, 0.855f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "consumable1", "Z", "소모품1", GROUP_OTHER, 0.110f, 0.494f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "consumable2", "X", "소모품2", GROUP_OTHER, 0.178f, 0.494f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "consumable3", "C", "소모품3", GROUP_OTHER, 0.246f, 0.494f));
 
-        // ---- 헬기 (15개) ----
-        HELI_POINTS.add(new PointDef("joystick", "WASD", "조이스틱", GROUP_MOVE, 0.191f, 0.902f));
-        HELI_POINTS.add(new PointDef("weapon1", "1", "무기1", GROUP_WEAPON, 0.852f, 0.670f));
-        HELI_POINTS.add(new PointDef("weapon2", "2", "무기2", GROUP_WEAPON, 0.809f, 0.786f));
-        HELI_POINTS.add(new PointDef("weapon3", "3", "무기3", GROUP_WEAPON, 0.841f, 0.920f));
-        HELI_POINTS.add(new PointDef("weapon4", "4", "무기4", GROUP_WEAPON, 0.929f, 0.920f));
-        HELI_POINTS.add(new PointDef("weapon5", "5", "무기5", GROUP_WEAPON, 0.790f, 0.855f));
-        HELI_POINTS.add(new PointDef("weapon6", "6", "무기6", GROUP_WEAPON, 0.715f, 0.700f));
-        HELI_POINTS.add(new PointDef("weapon7", "7", "무기7", GROUP_WEAPON, 0.655f, 0.620f));
-        HELI_POINTS.add(new PointDef("fire", "좌클릭", "사격", GROUP_WEAPON, 0.882f, 0.786f));
-        HELI_POINTS.add(new PointDef("binoculars", "Shift", "쌍안경", GROUP_OTHER, 0.779f, 0.670f));
-        HELI_POINTS.add(new PointDef("view", "Q", "시점", GROUP_OTHER, 0.739f, 0.908f));
-        HELI_POINTS.add(new PointDef("flare", "Space", "플레어", GROUP_OTHER, 0.478f, 0.914f));
-        HELI_POINTS.add(new PointDef("switchAircraft", "E", "기체전환", GROUP_OTHER, 0.543f, 0.914f));
-        HELI_POINTS.add(new PointDef("altitudeUp", "R", "고도+", GROUP_MOVE, 0.963f, 0.470f));
-        HELI_POINTS.add(new PointDef("altitudeDown", "F", "고도-", GROUP_MOVE, 0.963f, 0.545f));
+        // ---- 헬기 점 (15개, 함선에서 출격한 보조 기체) ----
+        HELI_POINTS.add(new PointDef(MODE_HELI, "joystick", "WASD", "헬기 조이스틱", GROUP_MOVE, 0.191f, 0.902f));
+        HELI_POINTS.add(new PointDef(MODE_HELI, "weapon1", "1", "헬기 무기1", GROUP_WEAPON, 0.852f, 0.670f));
+        HELI_POINTS.add(new PointDef(MODE_HELI, "weapon2", "2", "헬기 무기2", GROUP_WEAPON, 0.809f, 0.786f));
+        HELI_POINTS.add(new PointDef(MODE_HELI, "weapon3", "3", "헬기 무기3", GROUP_WEAPON, 0.841f, 0.920f));
+        HELI_POINTS.add(new PointDef(MODE_HELI, "weapon4", "4", "헬기 무기4", GROUP_WEAPON, 0.929f, 0.920f));
+        HELI_POINTS.add(new PointDef(MODE_HELI, "weapon5", "5", "헬기 무기5", GROUP_WEAPON, 0.790f, 0.855f));
+        HELI_POINTS.add(new PointDef(MODE_HELI, "weapon6", "6", "헬기 무기6", GROUP_WEAPON, 0.715f, 0.700f));
+        HELI_POINTS.add(new PointDef(MODE_HELI, "weapon7", "7", "헬기 무기7", GROUP_WEAPON, 0.655f, 0.620f));
+        HELI_POINTS.add(new PointDef(MODE_HELI, "fire", "좌클릭", "헬기 사격", GROUP_WEAPON, 0.882f, 0.786f));
+        HELI_POINTS.add(new PointDef(MODE_HELI, "binoculars", "Shift", "헬기 쌍안경", GROUP_OTHER, 0.779f, 0.670f));
+        HELI_POINTS.add(new PointDef(MODE_HELI, "view", "Q", "헬기 시점", GROUP_OTHER, 0.739f, 0.908f));
+        HELI_POINTS.add(new PointDef(MODE_HELI, "flare", "Space", "헬기 플레어", GROUP_OTHER, 0.478f, 0.914f));
+        HELI_POINTS.add(new PointDef(MODE_HELI, "returnShip", "E", "함선 복귀", GROUP_OTHER, 0.725f, 0.226f));
+        HELI_POINTS.add(new PointDef(MODE_HELI, "altitudeUp", "R", "고도+", GROUP_MOVE, 0.963f, 0.470f));
+        HELI_POINTS.add(new PointDef(MODE_HELI, "altitudeDown", "F", "고도-", GROUP_MOVE, 0.963f, 0.545f));
     }
 
     private Config() {
@@ -97,6 +99,13 @@ public final class Config {
 
     public static List<PointDef> pointsFor(String mode) {
         return MODE_HELI.equals(mode) ? HELI_POINTS : SHIP_POINTS;
+    }
+
+    /** 통합 프로필: 함선 점 + 헬기 점 전부 (편집 화면에서 한 번에 배치). */
+    public static List<PointDef> allPoints() {
+        List<PointDef> all = new ArrayList<>(SHIP_POINTS);
+        all.addAll(HELI_POINTS);
+        return all;
     }
 
     public static String mode(Context ctx) {

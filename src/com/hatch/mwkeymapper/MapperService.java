@@ -51,7 +51,10 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private float aimDy;
     private boolean aimFlushScheduled;
 
-    private String dragPointId;
+    private Config.PointDef dragPoint;
+
+    // 통합 조종 상태: 기본은 함선, E로 헬기 출격/복귀. F2는 상태가 어긋났을 때 수동 보정.
+    private String controlState = Config.MODE_SHIP;
 
     private final Runnable repeatRunnable = new Runnable() {
         @Override
@@ -110,18 +113,29 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         return state;
     }
 
+    /** 지금 조종 중인 기체 (Config.MODE_SHIP 또는 MODE_HELI). */
     public String currentMode() {
-        return Config.mode(this);
+        return controlState;
     }
 
-    public void toggleMode() {
-        String next = Config.MODE_HELI.equals(currentMode()) ? Config.MODE_SHIP : Config.MODE_HELI;
-        Config.setMode(this, next);
-        if (overlay != null) {
-            overlay.setEditMode(state == State.EDIT, next);
-        }
+    private void setControlState(String next, String toast) {
+        controlState = next;
+        heldKeys.clear();
+        mouseFireHeld = false;
+        spaceFireHeld = false;
         updateFloatingLabel();
-        Toast.makeText(this, "모드: " + (Config.MODE_HELI.equals(next) ? "헬기" : "함선"), Toast.LENGTH_SHORT).show();
+        if (toast != null) {
+            Toast.makeText(this, toast, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** F2: 게임 화면과 앱 상태가 어긋났을 때(헬기 격추 등) 탭 없이 상태만 보정. */
+    public void toggleControlState() {
+        if (Config.MODE_HELI.equals(controlState)) {
+            setControlState(Config.MODE_SHIP, "🚢 함선 조종으로 보정 (F2)");
+        } else {
+            setControlState(Config.MODE_HELI, "🚁 헬기 조종으로 보정 (F2)");
+        }
     }
 
     public void setState(State newState) {
@@ -153,11 +167,14 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             return;
         }
         ensureOverlay();
-        overlay.setEditMode(newState == State.EDIT, currentMode());
+        overlay.setEditMode(newState == State.EDIT);
+        if (newState == State.PLAY) {
+            controlState = Config.MODE_SHIP; // 플레이는 항상 함선 조종부터
+        }
         updateFloatingLabel();
         if (newState == State.PLAY) {
             handler.postDelayed(repeatRunnable, 150);
-            Toast.makeText(this, "플레이 모드 시작 (" + modeLabel() + ") — F3 또는 MW 버튼으로 끄기",
+            Toast.makeText(this, "🚢 함선 조종 시작 — E 헬기 출격/복귀, F3 또는 MW 버튼으로 끄기",
                     Toast.LENGTH_SHORT).show();
         } else {
             Toast.makeText(this, "편집 모드 — 점을 맞춘 뒤 아래 ▶ 시작하기를 누르세요",
@@ -166,7 +183,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     }
 
     private String modeLabel() {
-        return Config.MODE_HELI.equals(currentMode()) ? "헬기" : "함선";
+        return Config.MODE_HELI.equals(currentMode()) ? "🚁 헬기" : "🚢 함선";
     }
 
     private WindowManager.LayoutParams overlayParams() {
@@ -255,15 +272,15 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         switch (state) {
             case PLAY:
-                floatingButton.setText("MW 끄기 · " + modeLabel());
+                floatingButton.setText("MW " + modeLabel() + " 끄기");
                 floatingButton.setBackgroundColor(0xCCB91C1C); // 빨강: 누르면 꺼짐
                 break;
             case EDIT:
-                floatingButton.setText("MW 편집중 · " + modeLabel());
+                floatingButton.setText("MW 편집중");
                 floatingButton.setBackgroundColor(0xCCD97706); // 주황: 편집 중
                 break;
             default:
-                floatingButton.setText("MW 시작 · " + modeLabel());
+                floatingButton.setText("MW 시작");
                 floatingButton.setBackgroundColor(0xCC15803D); // 초록: 누르면 시작
                 break;
         }
@@ -443,25 +460,25 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (w == 0 || h == 0) {
             return;
         }
-        if (dragPointId == null) {
+        if (dragPoint == null) {
             float best = Float.MAX_VALUE;
-            for (Config.PointDef def : Config.pointsFor(currentMode())) {
-                float[] p = Config.point(this, currentMode(), def.id);
+            for (Config.PointDef def : overlay.visiblePoints()) {
+                float[] p = Config.point(this, def.context, def.id);
                 float d = (float) Math.hypot(p[0] * w - x, p[1] * h - y);
                 if (d < best) {
                     best = d;
-                    dragPointId = def.id;
+                    dragPoint = def;
                 }
             }
             if (best > 160f) {
-                dragPointId = null;
+                dragPoint = null;
                 return;
             }
         }
-        Config.setPoint(this, currentMode(), dragPointId, x / w, y / h);
+        Config.setPoint(this, dragPoint.context, dragPoint.id, x / w, y / h);
         overlay.refresh();
         if (finished) {
-            dragPointId = null;
+            dragPoint = null;
         }
     }
 
@@ -475,10 +492,6 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         setState(State.OFF);
     }
 
-    @Override
-    public void onEditToggleMode() {
-        toggleMode();
-    }
 
     // ---------- 키보드 ----------
 
@@ -496,7 +509,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         if (code == KeyEvent.KEYCODE_F2) {
             if (down && event.getRepeatCount() == 0) {
-                toggleMode();
+                toggleControlState();
             }
             return true;
         }
@@ -595,7 +608,13 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 }
                 break;
             case KeyEvent.KEYCODE_E:
-                tapPoint(heli ? "switchAircraft" : "heli");
+                if (heli) {
+                    tapPoint("returnShip");
+                    setControlState(Config.MODE_SHIP, "🚢 함선 조종 중");
+                } else {
+                    tapPoint("heli");
+                    setControlState(Config.MODE_HELI, "🚁 헬기 조종 중 — E 함선 복귀, F2 상태 보정");
+                }
                 break;
             case KeyEvent.KEYCODE_R:
                 if (heli) {
