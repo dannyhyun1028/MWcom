@@ -1,6 +1,8 @@
 package com.hatch.mwkeymapper;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.view.InputDevice;
 import android.accessibilityservice.GestureDescription;
 import android.content.Intent;
 import android.content.res.Configuration;
@@ -110,6 +112,15 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private boolean aimFlushScheduled;
 
     private Config.PointDef dragPoint;
+
+    // v0.22: Android 14+ AccessibilityService.onMotionEvent로 마우스를
+    // 직접 캡처합니다. 오버레이를 거치지 않아 제스처 주입 중에도
+    // 마우스 이동이 끊기지 않습니다.
+    private boolean motionCapture;
+    private float lastMotionX = -1f;
+    private float lastMotionY = -1f;
+    private boolean motionPrimaryDown;
+    private boolean motionSecondaryDown;
 
     // 통합 조종 상태: 기본은 함선, E로 헬기 출격/복귀. F2는 상태가 어긋났을 때 수동 보정.
     private String controlState = Config.MODE_SHIP;
@@ -248,6 +259,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         handler.removeCallbacks(repeatRunnable);
 
         if (newState == State.OFF) {
+            setMotionCapture(false);
             removeOverlay();
             removeKeyWindow();
             ensureFloatingButton();
@@ -264,6 +276,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         } catch (Exception ignored) {
         }
         if (newState == State.PLAY) {
+            setMotionCapture(true);
             controlState = Config.MODE_SHIP; // 플레이는 항상 함선 조종부터
             // MW 버튼이 오버레이 맨 위에 오도록 다시 올리고,
             // MW 키매퍼 팝업 창이 게임 위에 남지 않게 게임을 전면으로 가져옵니다.
@@ -284,7 +297,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 }, delay);
             }
         } else {
-            // 편집 중에는 키 캡처 창을 내려 게임/다른 앱이 키를 받게 합니다.
+            // 편집 중에는 마우스/키 캡처를 내려 평소대로 조작하게 합니다.
+            setMotionCapture(false);
             removeKeyWindow();
         }
         updateFloatingLabel();
@@ -324,7 +338,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         int flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                 | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-        if (touchPassThrough) {
+        if (touchPassThrough || (motionCapture && state == State.PLAY)) {
             flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         }
         WindowManager.LayoutParams p = new WindowManager.LayoutParams(
@@ -715,7 +729,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         // 마우스 이동/클릭을 캡처할 틈을 만듭니다. 투과를 계속 유지하면
         // 그 동안 마우스 입력이 앱에 닿지 않아 시점/클릭이 죽습니다.
         long sinceFinish = System.currentTimeMillis() - lastGestureFinishAt;
-        if (lastGestureFinishAt > 0 && sinceFinish < 8) {
+        if (!motionCapture && lastGestureFinishAt > 0 && sinceFinish < 8) {
             if (!pumpScheduled) {
                 pumpScheduled = true;
                 handler.postDelayed(() -> {
@@ -760,7 +774,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         // v0.12: 키 제스처는 반영 대기를 45ms로 늘려 패스스루가 확실히 적용된 뒤
         // 쏘고, 조준/사격 반복은 반응을 위해 10ms를 유지합니다.
         // 키 캡처 창은 항상 터치 투과라 여기서 건드리지 않습니다.
-        boolean passAlreadyOn = touchPassThrough;
+        boolean passAlreadyOn = touchPassThrough || motionCapture;
         setTouchPassThrough(true);
         if (current.dropKeyFocus) {
             setKeyWindowFocusable(false);
@@ -887,6 +901,72 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         return Math.max(min, Math.min(max, v));
     }
 
+    private void setMotionCapture(boolean enable) {
+        if (Build.VERSION.SDK_INT < 34) {
+            motionCapture = false;
+            return;
+        }
+        try {
+            AccessibilityServiceInfo info = getServiceInfo();
+            if (info == null) {
+                motionCapture = false;
+                return;
+            }
+            info.setMotionEventSources(enable ? InputDevice.SOURCE_MOUSE : 0);
+            setServiceInfo(info);
+            motionCapture = enable;
+            lastMotionX = -1f;
+            lastMotionY = -1f;
+            motionPrimaryDown = false;
+            motionSecondaryDown = false;
+        } catch (Exception e) {
+            motionCapture = false;
+        }
+    }
+
+    @Override
+    public void onMotionEvent(MotionEvent event) {
+        if (state != State.PLAY) {
+            return;
+        }
+        int action = event.getActionMasked();
+        float x = event.getX();
+        float y = event.getY();
+        if (action == MotionEvent.ACTION_HOVER_MOVE
+                || action == MotionEvent.ACTION_MOVE) {
+            if (lastMotionX >= 0f) {
+                float dx = x - lastMotionX;
+                float dy = y - lastMotionY;
+                if (Math.abs(dx) < 800f && Math.abs(dy) < 800f
+                        && (dx != 0f || dy != 0f)) {
+                    onMouseMove(dx, dy);
+                }
+            }
+            lastMotionX = x;
+            lastMotionY = y;
+        } else if (action == MotionEvent.ACTION_SCROLL) {
+            float v = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            if (v != 0f) {
+                onMouseWheel(v);
+            }
+        } else if (action == MotionEvent.ACTION_BUTTON_PRESS
+                || action == MotionEvent.ACTION_BUTTON_RELEASE) {
+            boolean down = action == MotionEvent.ACTION_BUTTON_PRESS;
+            int button = event.getActionButton();
+            lastMotionX = x;
+            lastMotionY = y;
+            if (button == MotionEvent.BUTTON_PRIMARY
+                    && down != motionPrimaryDown) {
+                motionPrimaryDown = down;
+                onMouseButton(MotionEvent.BUTTON_PRIMARY, down);
+            } else if (button == MotionEvent.BUTTON_SECONDARY
+                    && down != motionSecondaryDown) {
+                motionSecondaryDown = down;
+                onMouseButton(MotionEvent.BUTTON_SECONDARY, down);
+            }
+        }
+    }
+
     // ---------- 마우스 ----------
 
     @Override
@@ -898,8 +978,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         aimDy += dy;
         if (!aimFlushScheduled) {
             aimFlushScheduled = true;
-            // v0.14: 플러시 간격 16ms -> 8ms (시점 끊김 개선)
-            handler.postDelayed(this::flushAim, 8);
+            handler.postDelayed(this::flushAim, motionCapture ? 0 : 8);
         }
     }
 
@@ -932,7 +1011,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         path.moveTo(clamp(cx, 0, s.x - 1), clamp(cy, 0, s.y - 1));
         path.lineTo(clamp(cx + d[0], 0, s.x - 1), clamp(cy + d[1], 0, s.y - 1));
         GestureDescription g = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, 20))
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 16))
                 .build();
         return new QueuedGesture(g, "aim");
     }
