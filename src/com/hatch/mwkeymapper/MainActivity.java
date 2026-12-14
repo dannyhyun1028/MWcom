@@ -40,7 +40,7 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("MW 키매퍼 v0.4");
+        title.setText("MW 키매퍼 v0.5");
         title.setTextSize(26f);
         root.addView(title);
 
@@ -106,7 +106,7 @@ public class MainActivity extends Activity {
             }
             Toast.makeText(this, "게임 화면에서 점을 맞추세요. 다 되면 아래 ▶ 시작하기!",
                     Toast.LENGTH_LONG).show();
-            refresh();
+            finish(); // 팝업 창이 게임 위에 남지 않게 닫습니다.
         });
         Button stopBtn = new Button(this);
         stopBtn.setText("⏹ 끄기");
@@ -135,7 +135,7 @@ public class MainActivity extends Activity {
 
         // 자동 업데이트
         TextView updateTitle = new TextView(this);
-        updateTitle.setText("자동 업데이트");
+        updateTitle.setText("업데이트 확인");
         updateTitle.setTextSize(18f);
         updateTitle.setPadding(0, dp(16), 0, dp(2));
         root.addView(updateTitle);
@@ -143,6 +143,12 @@ public class MainActivity extends Activity {
         updateStatus = new TextView(this);
         updateStatus.setText("현재 버전 v" + Updater.currentVersionName(this));
         root.addView(updateStatus);
+
+        TextView updateNote = new TextView(this);
+        updateNote.setText("※ Play 프로텍트가 접근성 앱의 자동 업데이트 설치도 차단해서, "
+                + "새 버전은 APK를 받아 수동으로 덮어 설치해야 합니다. "
+                + "아래 확인 버튼은 새 버전이 있는지만 알려줍니다.");
+        root.addView(updateNote);
 
         CheckBox autoCheck = new CheckBox(this);
         autoCheck.setText("앱을 열 때 자동으로 업데이트 확인");
@@ -258,7 +264,7 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "모던 워쉽을 찾지 못했어요. 게임을 직접 실행해주세요. "
                     + "키매핑은 켜져 있습니다.", Toast.LENGTH_LONG).show();
         }
-        refresh();
+        finish(); // 팝업 창이 게임 위에 남지 않게 닫습니다.
     }
 
     private int dp(int value) {

@@ -2,6 +2,7 @@ package com.hatch.mwkeymapper;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
@@ -45,6 +46,17 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     // 제스처 큐: dispatchGesture를 한 번에 하나씩 순서대로 실행
     private final ArrayDeque<GestureDescription> gestureQueue = new ArrayDeque<>();
     private boolean dispatching;
+
+    // 제스처 주입 동안 오버레이/버튼이 주입 터치를 가로채지 않도록
+    // 일시적으로 FLAG_NOT_TOUCHABLE로 바꿉니다. (v0.5 핵심 수정)
+    private boolean touchPassThrough;
+
+    // 입력 진단: PLAY 중 마지막으로 받은 입력을 MW 버튼 라벨에 잠깐 표시
+    private String lastInputLabel;
+    private final Runnable clearInputLabelRunnable = () -> {
+        lastInputLabel = null;
+        updateFloatingLabel();
+    };
 
     // 마우스 조준 누적값 (합쳐서 일정 간격으로 스와이프)
     private float aimDx;
@@ -155,6 +167,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         mouseFireHeld = false;
         spaceFireHeld = false;
         gestureQueue.clear();
+        lastInputLabel = null;
+        handler.removeCallbacks(clearInputLabelRunnable);
         handler.removeCallbacks(repeatRunnable);
 
         if (newState == State.OFF) {
@@ -170,6 +184,11 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         overlay.setEditMode(newState == State.EDIT);
         if (newState == State.PLAY) {
             controlState = Config.MODE_SHIP; // 플레이는 항상 함선 조종부터
+            // MW 버튼이 오버레이 맨 위에 오도록 다시 올리고,
+            // MW 키매퍼 팝업 창이 게임 위에 남지 않게 게임을 전면으로 가져옵니다.
+            removeFloatingButton();
+            ensureFloatingButton();
+            bringGameToFront();
         }
         updateFloatingLabel();
         if (newState == State.PLAY) {
@@ -186,17 +205,80 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         return Config.MODE_HELI.equals(currentMode()) ? "🚁 헬기" : "🚢 함선";
     }
 
+    /** 게임을 전면으로 가져옵니다. (MW 키매퍼 팝업 창이 게임 위에 남는 문제 방지) */
+    private void bringGameToFront() {
+        try {
+            Intent launch = getPackageManager()
+                    .getLaunchIntentForPackage("com.Shooter.ModernWarships");
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                startActivity(launch);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private WindowManager.LayoutParams overlayParams() {
+        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        if (touchPassThrough) {
+            flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        }
         WindowManager.LayoutParams p = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                flags,
                 PixelFormat.TRANSLUCENT);
         p.gravity = Gravity.TOP | Gravity.START;
         return p;
+    }
+
+    private WindowManager.LayoutParams floatingButtonParams() {
+        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        if (touchPassThrough) {
+            flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        }
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                flags,
+                PixelFormat.TRANSLUCENT);
+        p.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        p.y = 8;
+        return p;
+    }
+
+    /**
+     * 제스처 주입 전후로 오버레이와 MW 버튼의 터치 가능 여부를 바꿉니다.
+     * 주입 중에는 NOT_TOUCHABLE로 바꿔 주입 터치가 게임 창에 도달하게 하고,
+     * 끝나면 반드시 원래대로 복원합니다.
+     */
+    private void setTouchPassThrough(boolean passThrough) {
+        if (touchPassThrough == passThrough) {
+            return;
+        }
+        touchPassThrough = passThrough;
+        if (windowManager == null) {
+            return;
+        }
+        if (overlay != null) {
+            try {
+                windowManager.updateViewLayout(overlay, overlayParams());
+            } catch (Exception ignored) {
+            }
+        }
+        if (floatingButton != null) {
+            try {
+                windowManager.updateViewLayout(floatingButton, floatingButtonParams());
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private void ensureOverlay() {
@@ -240,17 +322,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             setState(State.EDIT);
             return true;
         });
-        WindowManager.LayoutParams p = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT);
-        p.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        p.y = 8;
         try {
-            windowManager.addView(floatingButton, p);
+            windowManager.addView(floatingButton, floatingButtonParams());
         } catch (Exception ignored) {
             floatingButton = null;
         }
@@ -272,7 +345,10 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         switch (state) {
             case PLAY:
-                floatingButton.setText("MW " + modeLabel() + " 끄기");
+                // 입력 진단: 마지막 입력(W, 좌클릭 등)이 잠깐 같이 표시됩니다.
+                floatingButton.setText("MW " + modeLabel()
+                        + (lastInputLabel != null ? " " + lastInputLabel : "")
+                        + " 끄기");
                 floatingButton.setBackgroundColor(0xCCB91C1C); // 빨강: 누르면 꺼짐
                 break;
             case EDIT:
@@ -286,7 +362,33 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
     }
 
+    /** PLAY 중 받은 입력을 MW 버튼 라벨에 0.8초간 표시합니다. (토스트 스팸 방지) */
+    private void showInputLabel(String label) {
+        if (state != State.PLAY) {
+            return;
+        }
+        lastInputLabel = label;
+        updateFloatingLabel();
+        handler.removeCallbacks(clearInputLabelRunnable);
+        handler.postDelayed(clearInputLabelRunnable, 800);
+    }
+
+    private static String keyDisplayName(int code) {
+        switch (code) {
+            case KeyEvent.KEYCODE_SPACE:
+                return "Space";
+            case KeyEvent.KEYCODE_SHIFT_LEFT:
+            case KeyEvent.KEYCODE_SHIFT_RIGHT:
+                return "Shift";
+            default:
+                String name = KeyEvent.keyCodeToString(code);
+                return name.startsWith("KEYCODE_") ? name.substring(8) : name;
+        }
+    }
+
     private void removeOverlay() {
+        // 오버레이를 내릴 때는 터치 패스스루 상태도 반드시 초기화합니다.
+        setTouchPassThrough(false);
         if (windowManager == null) {
             return;
         }
@@ -331,22 +433,43 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             return;
         }
         dispatching = true;
-        boolean ok = dispatchGesture(next, new GestureResultCallback() {
-            @Override
-            public void onCompleted(GestureDescription gestureDescription) {
+        // 전체화면 오버레이가 주입 터치를 자기 자신이 받아버리는 문제(v0.4 실기기 확인)를
+        // 피하기 위해, 주입 직전에 오버레이/버튼을 터치 불가로 바꾸고
+        // 레이아웃이 반영될 시간을 준 뒤 제스처를 실행합니다.
+        setTouchPassThrough(true);
+        handler.postDelayed(() -> {
+            if (state != State.PLAY) {
+                setTouchPassThrough(false);
                 dispatching = false;
                 pumpQueue();
+                return;
             }
+            boolean ok;
+            try {
+                ok = dispatchGesture(next, new GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription gestureDescription) {
+                        setTouchPassThrough(false);
+                        dispatching = false;
+                        pumpQueue();
+                    }
 
-            @Override
-            public void onCancelled(GestureDescription gestureDescription) {
+                    @Override
+                    public void onCancelled(GestureDescription gestureDescription) {
+                        setTouchPassThrough(false);
+                        dispatching = false;
+                        pumpQueue();
+                    }
+                }, handler);
+            } catch (Exception e) {
+                ok = false;
+            }
+            if (!ok) {
+                setTouchPassThrough(false);
                 dispatching = false;
                 pumpQueue();
             }
-        }, handler);
-        if (!ok) {
-            dispatching = false;
-        }
+        }, 30);
     }
 
     private void tapNormalized(float nx, float ny, long durationMs) {
@@ -434,9 +557,11 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (button == MotionEvent.BUTTON_PRIMARY) {
             mouseFireHeld = down;
             if (down) {
+                showInputLabel("좌클릭");
                 tapPoint("fire");
             }
         } else if (button == MotionEvent.BUTTON_SECONDARY && down) {
+            showInputLabel("우클릭");
             tapPoint("binoculars");
         }
     }
@@ -533,6 +658,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         boolean firstPress = event.getRepeatCount() == 0;
         heldKeys.add(code);
         if (firstPress) {
+            // 진단: 키 입력이 서비스까지 오는지 버튼 라벨로 확인 가능
+            showInputLabel(keyDisplayName(code));
             performKeyPress(code);
         }
         return true;
