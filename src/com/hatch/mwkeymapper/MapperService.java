@@ -842,7 +842,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
      * 길게 누르면 문자 반복이 held를 계속 갱신해 이동 반복이 이어집니다.
      */
     @Override
-    public void onCharInput(int code) {
+    public void onCharInput(int code, char originalChar) {
         if (state != State.PLAY || !isMappedKey(code)) {
             return;
         }
@@ -862,7 +862,13 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             return; // 다른 경로로 이미 실행됨
         }
         lastAcceptedDownAt.put(code, now);
-        showInputLabel(keyDisplayName(code) + "·문자");
+        // 진단: 한글 자모로 들어온 경우 원래 문자와 매핑 결과를 같이 표시
+        // (예: ㅈ→W·문자). 영문/숫자는 기존처럼 W·문자.
+        if (originalChar >= 0x3131 && originalChar <= 0x318E) {
+            showInputLabel(originalChar + "→" + keyDisplayName(code) + "·문자");
+        } else {
+            showInputLabel(keyDisplayName(code) + "·문자");
+        }
         performKeyPress(code);
     }
 

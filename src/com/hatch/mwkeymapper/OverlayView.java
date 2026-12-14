@@ -48,8 +48,8 @@ public class OverlayView extends FrameLayout {
         /** 오버레이 창이 직접 받은 키 이벤트. 소비했으면 true. */
         boolean onOverlayKeyEvent(KeyEvent event);
 
-        /** EditText 폴백으로 확정된 문자에 대응하는 키코드. */
-        void onCharInput(int keyCode);
+        /** EditText 폴백으로 확정된 문자에 대응하는 키코드와 원래 문자(진단 라벨용). */
+        void onCharInput(int keyCode, char originalChar);
     }
 
     // 편집 화면 점 필터 (플레이 모드 아님)
@@ -76,6 +76,9 @@ public class OverlayView extends FrameLayout {
     // v0.9 문자 캡처 폴백용 보이지 않는 EditText
     private final EditText keyCapture;
     private boolean clearingCapture;
+    // v0.10: 직전 텍스트를 자모 단위로 분해한 시퀀스. 조합 갱신(ㅈ->자->잠) 시
+    // 공통 접두사를 제외한 새 자모만 새 키 입력으로 처리해 재실행을 막습니다.
+    private String lastJamoSeq = "";
     private int filter = FILTER_ALL;
 
     private float lastHoverX = -1f;
@@ -131,22 +134,41 @@ public class OverlayView extends FrameLayout {
 
             @Override
             public void afterTextChanged(Editable editable) {
-                if (clearingCapture || editable == null || editable.length() == 0) {
+                if (clearingCapture || editable == null) {
                     return;
                 }
                 String text = editable.toString();
-                // 조합이 누적되지 않게 즉시 비웁니다.
-                clearingCapture = true;
-                editable.clear();
-                clearingCapture = false;
-                if (listener == null) {
-                    return;
+                // v0.10: 한글 모드에서는 W가 ㅈ로, 이어서 모음이 붙으면
+                // 자/잠처럼 조합 음절로 갱신됩니다. 즉시 비우면 조합이
+                // 깨지므로, 텍스트를 자모 시퀀스로 분해해 직전과 비교하고
+                // 새로 추가된 자모만 키 입력으로 전달합니다.
+                // 예) ㅈ -> 자 : 추가 자모 ㅏ(미매핑)라 W 재실행 없음
+                //     자 -> 잠 : 추가 자모 ㅁ -> A 실행
+                String seq = toJamoSeq(text);
+                int common = 0;
+                int maxCommon = Math.min(seq.length(), lastJamoSeq.length());
+                while (common < maxCommon
+                        && seq.charAt(common) == lastJamoSeq.charAt(common)) {
+                    common++;
                 }
-                for (int i = 0; i < text.length(); i++) {
-                    int code = charToKeyCode(text.charAt(i));
-                    if (code != KeyEvent.KEYCODE_UNKNOWN) {
-                        listener.onCharInput(code);
+                String added = seq.substring(common);
+                lastJamoSeq = seq;
+                if (listener != null) {
+                    for (int i = 0; i < added.length(); i++) {
+                        char original = added.charAt(i);
+                        int code = charToKeyCode(original);
+                        if (code != KeyEvent.KEYCODE_UNKNOWN) {
+                            listener.onCharInput(code, original);
+                        }
                     }
+                }
+                // 텍스트가 무한히 쌓이지 않게 길어지면 한 번 비웁니다.
+                // 비우는 순간 조합이 초기화될 수 있어 충분히 길 때만 합니다.
+                if (text.length() >= 24) {
+                    clearingCapture = true;
+                    editable.clear();
+                    clearingCapture = false;
+                    lastJamoSeq = "";
                 }
             }
         });
@@ -209,20 +231,39 @@ public class OverlayView extends FrameLayout {
         return super.dispatchKeyEvent(event);
     }
 
-    /** 확정 문자 -> 매핑 키코드. 매핑 대상이 아니면 KEYCODE_UNKNOWN. */
+    /**
+     * 확정 문자 -> 매핑 키코드. 매핑 대상이 아니면 KEYCODE_UNKNOWN.
+     * v0.10: 키보드가 한글 모드면 영문 키가 두벌식 자모로 들어오므로
+     * (W=ㅈ, A=ㅁ 등) 한글 자모도 같은 키로 매핑합니다. 쌍자모 포함.
+     */
     private static int charToKeyCode(char c) {
         switch (Character.toLowerCase(c)) {
-            case 'w': return KeyEvent.KEYCODE_W;
-            case 'a': return KeyEvent.KEYCODE_A;
-            case 's': return KeyEvent.KEYCODE_S;
-            case 'd': return KeyEvent.KEYCODE_D;
-            case 'q': return KeyEvent.KEYCODE_Q;
-            case 'e': return KeyEvent.KEYCODE_E;
-            case 'r': return KeyEvent.KEYCODE_R;
-            case 'f': return KeyEvent.KEYCODE_F;
-            case 'z': return KeyEvent.KEYCODE_Z;
-            case 'x': return KeyEvent.KEYCODE_X;
-            case 'c': return KeyEvent.KEYCODE_C;
+            case 'q': case 'ㅂ': case 'ㅃ': return KeyEvent.KEYCODE_Q;
+            case 'w': case 'ㅈ': case 'ㅉ': return KeyEvent.KEYCODE_W;
+            case 'e': case 'ㄷ': case 'ㄸ': return KeyEvent.KEYCODE_E;
+            case 'r': case 'ㄱ': case 'ㄲ': return KeyEvent.KEYCODE_R;
+            case 't': case 'ㅅ': case 'ㅆ': return KeyEvent.KEYCODE_T;
+            case 'y': case 'ㅛ': return KeyEvent.KEYCODE_Y;
+            case 'u': case 'ㅕ': return KeyEvent.KEYCODE_U;
+            case 'i': case 'ㅑ': return KeyEvent.KEYCODE_I;
+            case 'o': case 'ㅐ': case 'ㅒ': return KeyEvent.KEYCODE_O;
+            case 'p': case 'ㅔ': case 'ㅖ': return KeyEvent.KEYCODE_P;
+            case 'a': case 'ㅁ': return KeyEvent.KEYCODE_A;
+            case 's': case 'ㄴ': return KeyEvent.KEYCODE_S;
+            case 'd': case 'ㅇ': return KeyEvent.KEYCODE_D;
+            case 'f': case 'ㄹ': return KeyEvent.KEYCODE_F;
+            case 'g': case 'ㅎ': return KeyEvent.KEYCODE_G;
+            case 'h': case 'ㅗ': return KeyEvent.KEYCODE_H;
+            case 'j': case 'ㅓ': return KeyEvent.KEYCODE_J;
+            case 'k': case 'ㅏ': return KeyEvent.KEYCODE_K;
+            case 'l': case 'ㅣ': return KeyEvent.KEYCODE_L;
+            case 'z': case 'ㅋ': return KeyEvent.KEYCODE_Z;
+            case 'x': case 'ㅌ': return KeyEvent.KEYCODE_X;
+            case 'c': case 'ㅊ': return KeyEvent.KEYCODE_C;
+            case 'v': case 'ㅍ': return KeyEvent.KEYCODE_V;
+            case 'b': case 'ㅠ': return KeyEvent.KEYCODE_B;
+            case 'n': case 'ㅜ': return KeyEvent.KEYCODE_N;
+            case 'm': case 'ㅡ': return KeyEvent.KEYCODE_M;
             case ' ': return KeyEvent.KEYCODE_SPACE;
             case '1': return KeyEvent.KEYCODE_1;
             case '2': return KeyEvent.KEYCODE_2;
@@ -233,6 +274,40 @@ public class OverlayView extends FrameLayout {
             case '7': return KeyEvent.KEYCODE_7;
             default: return KeyEvent.KEYCODE_UNKNOWN;
         }
+    }
+
+    // 한글 음절 분해용 자모 표 (호환 자모 U+3131 블록)
+    private static final String JAMO_INITIAL =
+            "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+    private static final String[] JAMO_MEDIAL = {
+            "ㅏ", "ㅐ", "ㅑ", "ㅒ", "ㅓ", "ㅔ", "ㅕ", "ㅖ", "ㅗ", "ㅗㅏ",
+            "ㅗㅐ", "ㅗㅣ", "ㅛ", "ㅜ", "ㅜㅓ", "ㅜㅔ", "ㅜㅣ", "ㅠ", "ㅡ", "ㅡㅣ", "ㅣ"
+    };
+    private static final String[] JAMO_FINAL = {
+            "", "ㄱ", "ㄲ", "ㄱㅅ", "ㄴ", "ㄴㅈ", "ㄴㅎ", "ㄷ", "ㄹ", "ㄹㄱ",
+            "ㄹㅁ", "ㄹㅂ", "ㄹㅅ", "ㄹㅌ", "ㄹㅍ", "ㄹㅎ", "ㅁ", "ㅂ", "ㅂㅅ", "ㅅ",
+            "ㅆ", "ㅇ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ"
+    };
+
+    /**
+     * 텍스트를 자모 단위 시퀀스로 분해합니다. 한글 음절은 초성/중성/종성으로,
+     * 겹모음/겹받침은 구성 자모로 풀어 조합 갱신 전후를 비교할 수 있게 합니다.
+     * 그 외 문자(영문/숫자/공백 등)는 그대로 둡니다.
+     */
+    private static String toJamoSeq(String text) {
+        StringBuilder out = new StringBuilder(text.length() * 2);
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c >= 0xAC00 && c <= 0xD7A3) {
+                int idx = c - 0xAC00;
+                out.append(JAMO_INITIAL.charAt(idx / 588));
+                out.append(JAMO_MEDIAL[(idx % 588) / 28]);
+                out.append(JAMO_FINAL[idx % 28]);
+            } else {
+                out.append(c);
+            }
+        }
+        return out.toString();
     }
 
     public void setEditMode(boolean editMode) {
