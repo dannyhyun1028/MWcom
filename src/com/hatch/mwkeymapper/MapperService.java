@@ -129,6 +129,9 @@ public class MapperService extends AccessibilityService implements OverlayView.L
 
     // v0.23 연속 드래그 조준 (마우스 직접 캡처로 캡처 끊김 문제 해소)
     private GestureDescription.StrokeDescription aimStroke;
+    // v0.29: A/D 꾹 누르는 동안 조타 버튼에 손가락을 붙인 채 유지
+    private GestureDescription.StrokeDescription rudderStroke;
+    private String rudderStrokeId;
     private float aimFingerX;
     private float aimFingerY;
     private final Runnable aimIdleEndRunnable = () -> {
@@ -272,6 +275,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         aimDx = 0;
         aimDy = 0;
         aimStroke = null;
+        rudderStroke = null;
+        rudderStrokeId = null;
         handler.removeCallbacks(aimIdleEndRunnable);
         lastInputLabel = null;
         handler.removeCallbacks(clearInputLabelRunnable);
@@ -918,6 +923,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if ("✗취소".equals(resultSuffix) || "✗실패".equals(resultSuffix)
                 || "✗시간초과".equals(resultSuffix)) {
             aimStroke = null; // 취소된 연속 드래그는 다음 움직임에서 재시작
+            rudderStroke = null;
+            rudderStrokeId = null;
         }
         if (resultSuffix != null) {
             showGestureResult(tag, resultSuffix);
@@ -1345,6 +1352,11 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (up) {
             heldKeys.remove(code);
             heldKeySeenAt.remove(code);
+            if ((code == KeyEvent.KEYCODE_A || code == KeyEvent.KEYCODE_D)
+                    && !heldKeys.contains(KeyEvent.KEYCODE_A)
+                    && !heldKeys.contains(KeyEvent.KEYCODE_D)) {
+                endRudderHold();
+            }
             if (code == KeyEvent.KEYCODE_SPACE) {
                 spaceFireHeld = false;
             }
@@ -1516,13 +1528,52 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
     }
 
+    private void holdRudder(String id) {
+        if (rudderStroke != null && !id.equals(rudderStrokeId)) {
+            endRudderHold();
+        }
+        float[] p = Config.point(this, Config.MODE_SHIP, id);
+        Point s = screenSize();
+        Path path = new Path();
+        path.moveTo(p[0] * s.x, p[1] * s.y);
+        path.lineTo(p[0] * s.x, p[1] * s.y);
+        GestureDescription.StrokeDescription stroke = rudderStroke == null
+                ? new GestureDescription.StrokeDescription(path, 0, 80, true)
+                : rudderStroke.continueStroke(path, 0, 80, true);
+        rudderStroke = stroke;
+        rudderStrokeId = id;
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(stroke)
+                .build();
+        enqueueKey(g, id);
+    }
+
+    private void endRudderHold() {
+        if (rudderStroke == null) {
+            return;
+        }
+        float[] p = Config.point(this, Config.MODE_SHIP, rudderStrokeId);
+        Point s = screenSize();
+        Path path = new Path();
+        path.moveTo(p[0] * s.x, p[1] * s.y);
+        path.lineTo(p[0] * s.x, p[1] * s.y);
+        GestureDescription.StrokeDescription end =
+                rudderStroke.continueStroke(path, 0, 30, false);
+        rudderStroke = null;
+        rudderStrokeId = null;
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(end)
+                .build();
+        enqueueKey(g, "rudderEnd");
+    }
+
     private void performMovementOnce() {
         boolean heli = Config.MODE_HELI.equals(currentMode());
         if (!heli) {
             if (heldKeys.contains(KeyEvent.KEYCODE_W)) tapThrottle(true);
             if (heldKeys.contains(KeyEvent.KEYCODE_S)) tapThrottle(false);
-            if (heldKeys.contains(KeyEvent.KEYCODE_A)) tapPointLong("rudderLeft");
-            if (heldKeys.contains(KeyEvent.KEYCODE_D)) tapPointLong("rudderRight");
+            if (heldKeys.contains(KeyEvent.KEYCODE_A)) holdRudder("rudderLeft");
+            if (heldKeys.contains(KeyEvent.KEYCODE_D)) holdRudder("rudderRight");
             return;
         }
         // 헬기: 조이스틱 중심에서 방향으로 스와이프 (대각선 지원)
