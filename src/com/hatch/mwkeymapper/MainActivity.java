@@ -40,7 +40,7 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView title = new TextView(this);
-        title.setText("MW 키매퍼 v0.6");
+        title.setText("MW 키매퍼 v0.7");
         title.setTextSize(26f);
         root.addView(title);
 
@@ -172,13 +172,15 @@ public class MainActivity extends Activity {
         });
         root.addView(allowUpdateBtn, matchWrap());
 
+        Config.migrateSensitivityV07(this);
         sensText = new TextView(this);
         sensText.setPadding(0, dp(14), 0, 0);
         root.addView(sensText);
 
         SeekBar sensBar = new SeekBar(this);
-        sensBar.setMax(490);
-        sensBar.setProgress(Math.max(0, Math.min(490, (int) (Config.sensitivity(this) * 100) - 10)));
+        // v0.7: 슬라이더 상한 5.0 -> 10.0
+        sensBar.setMax(990);
+        sensBar.setProgress(Math.max(0, Math.min(990, (int) (Config.sensitivity(this) * 100) - 10)));
         sensBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -289,7 +291,8 @@ public class MainActivity extends Activity {
     }
 
     private void updateSensText(float value) {
-        sensText.setText("마우스 감도: " + String.format("%.2f", value) + "x");
+        sensText.setText("마우스 감도: " + String.format("%.2f", value)
+                + "x (v0.7 기본 4.50x, 과하면 낮춰주세요)");
     }
 
     private boolean isAccessibilityEnabled() {

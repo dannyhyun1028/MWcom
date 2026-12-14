@@ -30,6 +30,8 @@ public class OverlayView extends View {
         void onEditStart();
 
         void onEditStop();
+
+        void onEditTestThrottle();
     }
 
     // 편집 화면 점 필터 (플레이 모드 아님)
@@ -130,6 +132,12 @@ public class OverlayView extends View {
         float h = barHeight();
         return new RectF(dp(16), getHeight() - h + dp(10),
                 getWidth() * 0.68f, getHeight() - dp(10));
+    }
+
+    // 편집 모드 W 테스트 버튼 (하단 바 위 왼쪽)
+    private RectF testBtnRect() {
+        return new RectF(dp(16), getHeight() - barHeight() - dp(58),
+                dp(16) + dp(150), getHeight() - barHeight() - dp(10));
     }
 
     private RectF stopBtnRect() {
@@ -257,6 +265,9 @@ public class OverlayView extends View {
         canvas.drawText("마우스 조준", ax + dp(16), ay + dp(5), textPaint);
         ringPaint.setColor(Color.WHITE);
 
+        // W 테스트 버튼: 누르면 W 스로틀 스와이프를 실제로 실행해 눈으로 확인
+        drawButton(canvas, testBtnRect(), Color.rgb(217, 119, 6), "🧪 W 테스트");
+
         // 하단 버튼 바
         barPaint.setColor(Color.argb(235, 16, 24, 32));
         canvas.drawRect(0, h - barHeight(), w, h, barPaint);
@@ -330,6 +341,11 @@ public class OverlayView extends View {
                         invalidate();
                         return true;
                     }
+                }
+                // W 테스트 버튼 우선 처리
+                if (listener != null && testBtnRect().contains(x, y)) {
+                    listener.onEditTestThrottle();
+                    return true;
                 }
                 // 하단 버튼 바 터치/클릭 우선 처리
                 if (listener != null) {

@@ -54,8 +54,8 @@ public final class Config {
         // ---- 함선 점 (19개, 기본 조종) ----
         // v0.6: 실기기 함선 HUD 스크린샷(2048x955) 기준 좌표로 교정.
         // 위/아래 셰브론 = 속도 단계, 좌/우 화살표 = 조타.
-        SHIP_POINTS.add(new PointDef(MODE_SHIP, "throttleUp", "W", "속도+", GROUP_MOVE, 0.135f, 0.625f));
-        SHIP_POINTS.add(new PointDef(MODE_SHIP, "throttleDown", "S", "속도-", GROUP_MOVE, 0.135f, 0.805f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "throttleUp", "W", "스로틀 위로", GROUP_MOVE, 0.135f, 0.625f));
+        SHIP_POINTS.add(new PointDef(MODE_SHIP, "throttleDown", "S", "스로틀 아래로", GROUP_MOVE, 0.135f, 0.805f));
         SHIP_POINTS.add(new PointDef(MODE_SHIP, "rudderLeft", "A", "좌타", GROUP_MOVE, 0.038f, 0.710f));
         SHIP_POINTS.add(new PointDef(MODE_SHIP, "rudderRight", "D", "우타", GROUP_MOVE, 0.237f, 0.710f));
         SHIP_POINTS.add(new PointDef(MODE_SHIP, "weapon1", "1", "함선 무기1", GROUP_WEAPON, 0.852f, 0.652f));
@@ -118,9 +118,54 @@ public final class Config {
         prefs(ctx).edit().putString("mode", mode).apply();
     }
 
+    /** v0.7 기본 마우스 감도. v0.6 기본 1.5에서 대폭 상향. */
+    public static final float DEFAULT_SENSITIVITY = 4.5f;
+
     public static float sensitivity(Context ctx) {
-        // v0.6: 기본 감도 상향 (1.0 -> 1.5). 슬라이더 범위도 0.1~5.0으로 확대.
-        return prefs(ctx).getFloat("sensitivity", 1.5f);
+        return prefs(ctx).getFloat("sensitivity", DEFAULT_SENSITIVITY);
+    }
+
+    /**
+     * v0.7 1회 마이그레이션: 저장된 감도가 없거나 구 기본값 수준(<=2.0)이면
+     * 새 기본값 4.5로 올립니다. 사용자가 직접 높게 맞춰둔 값은 유지합니다.
+     */
+    public static boolean migrateSensitivityV07(Context ctx) {
+        SharedPreferences sp = prefs(ctx);
+        if (sp.getBoolean("v07_sensitivity_migrated", false)) {
+            return false;
+        }
+        boolean changed = false;
+        SharedPreferences.Editor e = sp.edit();
+        if (!sp.contains("sensitivity") || sp.getFloat("sensitivity", 0f) <= 2.0f) {
+            e.putFloat("sensitivity", DEFAULT_SENSITIVITY);
+            changed = true;
+        }
+        e.putBoolean("v07_sensitivity_migrated", true).apply();
+        return changed;
+    }
+
+    /**
+     * v0.7 1회 마이그레이션: 함선 WASD 점 4개를 사용자가 옮긴 값 포함해
+     * 실기기 HUD 기준 좌표로 무조건 강제 재배치합니다. 무기 등 다른 점은 유지.
+     */
+    public static boolean forceShipMovementPointsV07(Context ctx) {
+        SharedPreferences sp = prefs(ctx);
+        if (sp.getBoolean("v07_movement_forced", false)) {
+            return false;
+        }
+        SharedPreferences.Editor e = sp.edit();
+        String[] ids = {"throttleUp", "throttleDown", "rudderLeft", "rudderRight"};
+        for (String id : ids) {
+            for (PointDef def : SHIP_POINTS) {
+                if (def.id.equals(id)) {
+                    e.putFloat(MODE_SHIP + "_" + id + "_x", def.defX)
+                            .putFloat(MODE_SHIP + "_" + id + "_y", def.defY);
+                    break;
+                }
+            }
+        }
+        e.putBoolean("v07_movement_forced", true).apply();
+        return true;
     }
 
     public static void setSensitivity(Context ctx, float value) {

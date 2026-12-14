@@ -92,9 +92,9 @@ public class MapperService extends AccessibilityService implements OverlayView.L
                 return;
             }
             performHeldActions();
-            // v0.6: 150ms -> 100ms. A/D 긴 누름(240ms)이 끝나면 곧바로 이어붙고,
-            // 중복 태그는 큐에서 걸러져 제스처가 쌓이지 않습니다.
-            handler.postDelayed(this, 100);
+            // v0.7: 반복 간격 50ms. A/D 긴 누름(300ms)이 끝나면 50ms 안에
+            // 다음 누름이 이어져 조타가 끊기지 않습니다. 중복 태그는 큐에서 걸러집니다.
+            handler.postDelayed(this, 50);
         }
     };
 
@@ -103,11 +103,13 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         super.onServiceConnected();
         instance = this;
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
-        // v0.6: 함선 WASD 점이 구 기본값/극단 위치면 HUD 기준 좌표로 1회 재배치
-        if (Config.migrateShipMovementPoints(this)) {
-            Toast.makeText(this, "WASD 점 위치를 실제 HUD 버튼 위치로 다시 맞췄어요.",
-                    Toast.LENGTH_LONG).show();
+        Config.migrateShipMovementPoints(this);
+        // v0.7: WASD 점 4개를 HUD 기준 좌표로 강제 재배치 + 감도 기본값 상향 (각 1회)
+        if (Config.forceShipMovementPointsV07(this)) {
+            Toast.makeText(this, "WASD 점 위치를 실제 HUD 위치로 다시 맞췄어요. "
+                    + "W/S는 이제 스로틀을 드래그합니다.", Toast.LENGTH_LONG).show();
         }
+        Config.migrateSensitivityV07(this);
         // F3을 몰라도 시작할 수 있게 MW 버튼을 항상 띄워둡니다.
         ensureFloatingButton();
         updateFloatingLabel();
@@ -220,7 +222,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         updateFloatingLabel();
         if (newState == State.PLAY) {
-            handler.postDelayed(repeatRunnable, 100);
+            handler.postDelayed(repeatRunnable, 50);
             Toast.makeText(this, "🚢 함선 조종 시작 — E 헬기 출격/복귀, F3 또는 MW 버튼으로 끄기",
                     Toast.LENGTH_SHORT).show();
         } else {
@@ -495,7 +497,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         // v0.6: 지연 30ms -> 10ms로 줄여 조준 반응을 개선 (패스스루 방식 자체는 유지).
         setTouchPassThrough(true);
         handler.postDelayed(() -> {
-            if (state != State.PLAY) {
+            if (state == State.OFF) {
                 setTouchPassThrough(false);
                 dispatching = false;
                 runningTag = null;
@@ -547,16 +549,27 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         enqueueKey(tapGesture(p[0], p[1], 70), id);
     }
 
-    /** 길게 눌러야 먹는 버튼용 (조타/고도 등). v0.6: 130ms -> 240ms. */
+    /** 길게 눌러야 먹는 버튼용 (조타/고도 등). v0.7: 240ms -> 300ms. */
     private void tapPointLong(String id) {
         float[] p = Config.point(this, currentMode(), id);
-        enqueueKey(tapGesture(p[0], p[1], 240), id);
+        enqueueKey(tapGesture(p[0], p[1], 300), id);
     }
 
-    /** W/S 속도 단계 탭. v0.6: 70ms -> 110ms로 늘려 셰브론 탭이 확실히 먹게. */
-    private void tapThrottle(String id) {
-        float[] p = Config.point(this, currentMode(), id);
-        enqueueKey(tapGesture(p[0], p[1], 110), id);
+    /**
+     * v0.7 함선 스로틀: 셰브론 탭이 아니라 슬라이더 드래그로 추정돼
+     * W/S 점 사이 중심에서 위/아래로 스와이프합니다.
+     * W: 중심(0.135,0.715) -> (0.135,0.60), S: 중심 -> (0.135,0.82) (기본 좌표 기준).
+     * 사용자가 점을 옮겨도 W/S 점 위치를 기준으로 상대 계산합니다.
+     * 한 번 누를 때마다 속도 한 단계씩 오르는 느낌을 노린 길이/시간(140ms)입니다.
+     */
+    private void throttleSwipe(boolean up) {
+        float[] w = Config.point(this, Config.MODE_SHIP, "throttleUp");
+        float[] s = Config.point(this, Config.MODE_SHIP, "throttleDown");
+        Point size = screenSize();
+        float cx = (w[0] + s[0]) / 2f * size.x;
+        float startY = (w[1] + s[1]) / 2f * size.y;
+        float endY = (up ? w[1] - 0.025f : s[1] + 0.015f) * size.y;
+        swipe(cx, startY, cx, endY, 140, up ? "throttleUp" : "throttleDown");
     }
 
     /** 좌클릭/Space를 누르고 있는 동안의 사격 반복 (조준보다 낮은 우선순위). */
@@ -591,8 +604,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         aimDy += dy;
         if (!aimFlushScheduled) {
             aimFlushScheduled = true;
-            // v0.6: 플러시 간격 70ms -> 20ms
-            handler.postDelayed(this::flushAim, 20);
+            // v0.7: 플러시 간격 20ms -> 16ms
+            handler.postDelayed(this::flushAim, 16);
         }
     }
 
@@ -611,11 +624,12 @@ public class MapperService extends AccessibilityService implements OverlayView.L
 
     /**
      * 누적된 마우스 델타로 조준 스와이프 제스처를 만듭니다.
-     * v0.6 감도 곡선: 작은 움직임은 정밀하게, 큰 움직임은 가속해서 빠르게.
-     * 기본 감도(1.5) 기준 실효 배율은 작은 움직임 약 3.2배, 큰 움직임 약 5.9배로
-     * v0.5(고정 1.6배)보다 2~3.7배 빠릅니다.
+     * v0.7 감도 대폭 상향: 기본 감도 1.5 -> 4.5, 계수 2.8 -> 3.2,
+     * 가속 곡선 강화. 기본값 기준 실효 배율은 작은 움직임 약 12배,
+     * 큰 움직임 약 25배로 v0.6(약 3.2~5.9배)보다 약 4배 빠릅니다.
+     * 과하면 앱 슬라이더(0.1~10.0)로 낮출 수 있습니다.
      * continueStroke 연속 드래그는 패스스루 중 오버레이가 터치 불가라 마우스 캡처가
-     * 끊기고 키 제스처도 막히므로 쓰지 않고, 짧은 스와이프(35ms)로 최적화했습니다.
+     * 끊기고 키 제스처도 막히므로 쓰지 않고, 짧은 스와이프(28ms)로 최적화했습니다.
      */
     private QueuedGesture buildAimGesture() {
         float rawDx = aimDx;
@@ -630,12 +644,12 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             return null;
         }
         float sens = Config.sensitivity(this);
-        double accel = 0.75 + 0.65 * Math.min(1.0, len / 90.0);
-        double gain = 2.8 * sens * accel;
+        double accel = 0.85 + 0.90 * Math.min(1.0, len / 70.0);
+        double gain = 3.2 * sens * accel;
         float dx = (float) (rawDx * gain * (Config.invertX(this) ? -1f : 1f));
         float dy = (float) (rawDy * gain * (Config.invertY(this) ? -1f : 1f));
         Point s = screenSize();
-        float maxLen = s.x * 0.38f;
+        float maxLen = s.x * 0.48f;
         float outLen = (float) Math.hypot(dx, dy);
         if (outLen > maxLen) {
             dx = dx / outLen * maxLen;
@@ -647,9 +661,9 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         Path path = new Path();
         path.moveTo(clamp(cx, 0, s.x - 1), clamp(cy, 0, s.y - 1));
         path.lineTo(clamp(cx + dx, 0, s.x - 1), clamp(cy + dy, 0, s.y - 1));
-        // v0.6: 스와이프 지속 80ms -> 35ms
+        // v0.7: 스와이프 지속 35ms -> 28ms
         GestureDescription g = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, 35))
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 28))
                 .build();
         return new QueuedGesture(g, "aim");
     }
@@ -720,6 +734,17 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     @Override
     public void onEditStop() {
         setState(State.OFF);
+    }
+
+    /** 편집 모드 'W 테스트': 편집 오버레이를 잠시 투과시켜 W 스로틀 스와이프를 실제 실행. */
+    @Override
+    public void onEditTestThrottle() {
+        if (state != State.EDIT) {
+            return;
+        }
+        throttleSwipe(true);
+        Toast.makeText(this, "W 테스트 실행 — 게임 속도 표시가 오르는지 확인하세요.",
+                Toast.LENGTH_SHORT).show();
     }
 
 
@@ -905,8 +930,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private void performMovementOnce() {
         boolean heli = Config.MODE_HELI.equals(currentMode());
         if (!heli) {
-            if (heldKeys.contains(KeyEvent.KEYCODE_W)) tapThrottle("throttleUp");
-            if (heldKeys.contains(KeyEvent.KEYCODE_S)) tapThrottle("throttleDown");
+            if (heldKeys.contains(KeyEvent.KEYCODE_W)) throttleSwipe(true);
+            if (heldKeys.contains(KeyEvent.KEYCODE_S)) throttleSwipe(false);
             if (heldKeys.contains(KeyEvent.KEYCODE_A)) tapPointLong("rudderLeft");
             if (heldKeys.contains(KeyEvent.KEYCODE_D)) tapPointLong("rudderRight");
             return;
