@@ -107,9 +107,10 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         // v0.7: WASD 점 4개를 HUD 기준 좌표로 강제 재배치 + 감도 기본값 상향 (각 1회)
         if (Config.forceShipMovementPointsV07(this)) {
             Toast.makeText(this, "WASD 점 위치를 실제 HUD 위치로 다시 맞췄어요. "
-                    + "W/S는 이제 스로틀을 드래그합니다.", Toast.LENGTH_LONG).show();
+                    + "W/S는 셰브론을 클릭합니다.", Toast.LENGTH_LONG).show();
         }
         Config.migrateSensitivityV07(this);
+        Config.migrateSensitivityV08(this);
         // F3을 몰라도 시작할 수 있게 MW 버튼을 항상 띄워둡니다.
         ensureFloatingButton();
         updateFloatingLabel();
@@ -392,7 +393,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
     }
 
-    /** PLAY 중 받은 입력을 MW 버튼 라벨에 0.8초간 표시합니다. (토스트 스팸 방지) */
+    /** PLAY 중 받은 입력을 MW 버튼 라벨에 1.5초간 표시합니다. (토스트 스팸 방지) */
     private void showInputLabel(String label) {
         if (state != State.PLAY) {
             return;
@@ -400,7 +401,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         lastInputLabel = label;
         updateFloatingLabel();
         handler.removeCallbacks(clearInputLabelRunnable);
-        handler.postDelayed(clearInputLabelRunnable, 800);
+        handler.postDelayed(clearInputLabelRunnable, 1500);
     }
 
     private static String keyDisplayName(int code) {
@@ -556,20 +557,16 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     }
 
     /**
-     * v0.7 함선 스로틀: 셰브론 탭이 아니라 슬라이더 드래그로 추정돼
-     * W/S 점 사이 중심에서 위/아래로 스와이프합니다.
-     * W: 중심(0.135,0.715) -> (0.135,0.60), S: 중심 -> (0.135,0.82) (기본 좌표 기준).
-     * 사용자가 점을 옮겨도 W/S 점 위치를 기준으로 상대 계산합니다.
-     * 한 번 누를 때마다 속도 한 단계씩 오르는 느낌을 노린 길이/시간(140ms)입니다.
+     * v0.8 함선 스로틀: 실기기 확인 결과 속도 올리기/낮추기는 드래그가 아니라
+     * 클릭식이라, v0.7 드래그를 되돌려 셰브론 탭으로 복귀했습니다.
+     * W 점(기본 0.135,0.625)/S 점(기본 0.135,0.805)을 110ms 탭하고,
+     * 누르고 있으면 50ms 반복 주기마다 다시 탭해 속도 단계가 꾸준히 오릅니다.
+     * (같은 태그 중복은 큐에서 걸러져 탭이 겹쳐 쌓이지 않습니다.)
      */
-    private void throttleSwipe(boolean up) {
-        float[] w = Config.point(this, Config.MODE_SHIP, "throttleUp");
-        float[] s = Config.point(this, Config.MODE_SHIP, "throttleDown");
-        Point size = screenSize();
-        float cx = (w[0] + s[0]) / 2f * size.x;
-        float startY = (w[1] + s[1]) / 2f * size.y;
-        float endY = (up ? w[1] - 0.025f : s[1] + 0.015f) * size.y;
-        swipe(cx, startY, cx, endY, 140, up ? "throttleUp" : "throttleDown");
+    private void tapThrottle(boolean up) {
+        String id = up ? "throttleUp" : "throttleDown";
+        float[] p = Config.point(this, Config.MODE_SHIP, id);
+        enqueueKey(tapGesture(p[0], p[1], 110), id);
     }
 
     /** 좌클릭/Space를 누르고 있는 동안의 사격 반복 (조준보다 낮은 우선순위). */
@@ -624,10 +621,12 @@ public class MapperService extends AccessibilityService implements OverlayView.L
 
     /**
      * 누적된 마우스 델타로 조준 스와이프 제스처를 만듭니다.
-     * v0.7 감도 대폭 상향: 기본 감도 1.5 -> 4.5, 계수 2.8 -> 3.2,
-     * 가속 곡선 강화. 기본값 기준 실효 배율은 작은 움직임 약 12배,
-     * 큰 움직임 약 25배로 v0.6(약 3.2~5.9배)보다 약 4배 빠릅니다.
-     * 과하면 앱 슬라이더(0.1~10.0)로 낮출 수 있습니다.
+     * v0.8 감도 추가 대폭 상향: 기본 감도 4.5 -> 18.0.
+     * 기본값 기준 실효 배율은 작은 움직임 약 49배, 큰 움직임 약 101배로
+     * v0.7(약 12~25배)보다 약 4배 빠릅니다(수십 배 수준).
+     * 과하면 앱 슬라이더(0.1~40.0)로 낮출 수 있습니다.
+     * v0.8: 스와이프 시작점을 화면 정중앙(0.50, 0.50)으로 고정해
+     * 매번 정중앙 기준에서 델타만큼만 이동합니다.
      * continueStroke 연속 드래그는 패스스루 중 오버레이가 터치 불가라 마우스 캡처가
      * 끊기고 키 제스처도 막히므로 쓰지 않고, 짧은 스와이프(28ms)로 최적화했습니다.
      */
@@ -655,9 +654,9 @@ public class MapperService extends AccessibilityService implements OverlayView.L
             dx = dx / outLen * maxLen;
             dy = dy / outLen * maxLen;
         }
-        // 시작점을 화면 중앙 근처로 둬 긴 스와이프도 화면 밖으로 잘리지 않게
+        // 시작점은 항상 화면 정중앙으로 고정 (이전 위치 누적 없음)
         float cx = s.x * 0.50f;
-        float cy = s.y * 0.45f;
+        float cy = s.y * 0.50f;
         Path path = new Path();
         path.moveTo(clamp(cx, 0, s.x - 1), clamp(cy, 0, s.y - 1));
         path.lineTo(clamp(cx + dx, 0, s.x - 1), clamp(cy + dy, 0, s.y - 1));
@@ -736,13 +735,13 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         setState(State.OFF);
     }
 
-    /** 편집 모드 'W 테스트': 편집 오버레이를 잠시 투과시켜 W 스로틀 스와이프를 실제 실행. */
+    /** 편집 모드 'W 테스트': 편집 오버레이를 잠시 투과시켜 W 스로틀 탭을 실제 실행. */
     @Override
     public void onEditTestThrottle() {
         if (state != State.EDIT) {
             return;
         }
-        throttleSwipe(true);
+        tapThrottle(true);
         Toast.makeText(this, "W 테스트 실행 — 게임 속도 표시가 오르는지 확인하세요.",
                 Toast.LENGTH_SHORT).show();
     }
@@ -771,6 +770,11 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (state != State.PLAY) {
             return false;
         }
+        // v0.8 진단 강화: 매핑 안 된 키를 포함해 모든 키 입력을 라벨에 표시.
+        // 영문 키가 서비스에 오는지, 온다면 어떤 키코드로 오는지 확인용.
+        if (down && event.getRepeatCount() == 0) {
+            showInputLabel(keyDisplayName(code));
+        }
 
         if (up) {
             heldKeys.remove(code);
@@ -788,8 +792,6 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         boolean firstPress = event.getRepeatCount() == 0;
         heldKeys.add(code);
         if (firstPress) {
-            // 진단: 키 입력이 서비스까지 오는지 버튼 라벨로 확인 가능
-            showInputLabel(keyDisplayName(code));
             performKeyPress(code);
         }
         return true;
@@ -930,8 +932,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private void performMovementOnce() {
         boolean heli = Config.MODE_HELI.equals(currentMode());
         if (!heli) {
-            if (heldKeys.contains(KeyEvent.KEYCODE_W)) throttleSwipe(true);
-            if (heldKeys.contains(KeyEvent.KEYCODE_S)) throttleSwipe(false);
+            if (heldKeys.contains(KeyEvent.KEYCODE_W)) tapThrottle(true);
+            if (heldKeys.contains(KeyEvent.KEYCODE_S)) tapThrottle(false);
             if (heldKeys.contains(KeyEvent.KEYCODE_A)) tapPointLong("rudderLeft");
             if (heldKeys.contains(KeyEvent.KEYCODE_D)) tapPointLong("rudderRight");
             return;

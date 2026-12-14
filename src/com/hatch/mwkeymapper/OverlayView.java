@@ -258,14 +258,14 @@ public class OverlayView extends View {
 
         // 조준 스와이프 시작점 표시
         float ax = 0.50f * w;
-        float ay = 0.45f * h;
+        float ay = 0.50f * h;
         ringPaint.setColor(Color.YELLOW);
         canvas.drawCircle(ax, ay, dp(11), ringPaint);
         textPaint.setTextSize(dp(14));
         canvas.drawText("마우스 조준", ax + dp(16), ay + dp(5), textPaint);
         ringPaint.setColor(Color.WHITE);
 
-        // W 테스트 버튼: 누르면 W 스로틀 스와이프를 실제로 실행해 눈으로 확인
+        // W 테스트 버튼: 누르면 W 스로틀 탭을 실제로 실행해 눈으로 확인
         drawButton(canvas, testBtnRect(), Color.rgb(217, 119, 6), "🧪 W 테스트");
 
         // 하단 버튼 바

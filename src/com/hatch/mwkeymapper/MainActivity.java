@@ -173,14 +173,15 @@ public class MainActivity extends Activity {
         root.addView(allowUpdateBtn, matchWrap());
 
         Config.migrateSensitivityV07(this);
+        Config.migrateSensitivityV08(this);
         sensText = new TextView(this);
         sensText.setPadding(0, dp(14), 0, 0);
         root.addView(sensText);
 
         SeekBar sensBar = new SeekBar(this);
-        // v0.7: 슬라이더 상한 5.0 -> 10.0
-        sensBar.setMax(990);
-        sensBar.setProgress(Math.max(0, Math.min(990, (int) (Config.sensitivity(this) * 100) - 10)));
+        // v0.8: 슬라이더 상한 10.0 -> 40.0
+        sensBar.setMax(3990);
+        sensBar.setProgress(Math.max(0, Math.min(3990, (int) (Config.sensitivity(this) * 100) - 10)));
         sensBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -292,7 +293,7 @@ public class MainActivity extends Activity {
 
     private void updateSensText(float value) {
         sensText.setText("마우스 감도: " + String.format("%.2f", value)
-                + "x (v0.7 기본 4.50x, 과하면 낮춰주세요)");
+                + "x (v0.8 기본 18.00x, 과하면 낮춰주세요)");
     }
 
     private boolean isAccessibilityEnabled() {

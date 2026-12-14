@@ -118,8 +118,8 @@ public final class Config {
         prefs(ctx).edit().putString("mode", mode).apply();
     }
 
-    /** v0.7 기본 마우스 감도. v0.6 기본 1.5에서 대폭 상향. */
-    public static final float DEFAULT_SENSITIVITY = 4.5f;
+    /** v0.8 기본 마우스 감도. v0.7 기본 4.5에서 약 4배 상향(실효 수십 배). */
+    public static final float DEFAULT_SENSITIVITY = 18.0f;
 
     public static float sensitivity(Context ctx) {
         return prefs(ctx).getFloat("sensitivity", DEFAULT_SENSITIVITY);
@@ -137,10 +137,29 @@ public final class Config {
         boolean changed = false;
         SharedPreferences.Editor e = sp.edit();
         if (!sp.contains("sensitivity") || sp.getFloat("sensitivity", 0f) <= 2.0f) {
-            e.putFloat("sensitivity", DEFAULT_SENSITIVITY);
+            e.putFloat("sensitivity", 4.5f);
             changed = true;
         }
         e.putBoolean("v07_sensitivity_migrated", true).apply();
+        return changed;
+    }
+
+    /**
+     * v0.8 1회 마이그레이션: 저장된 감도가 구 범위(<=10.0, v0.7 슬라이더 상한)면
+     * 새 기본값 18.0으로 올립니다. 사용자가 그보다 높게 맞춰둔 값은 유지합니다.
+     */
+    public static boolean migrateSensitivityV08(Context ctx) {
+        SharedPreferences sp = prefs(ctx);
+        if (sp.getBoolean("v08_sensitivity_migrated", false)) {
+            return false;
+        }
+        boolean changed = false;
+        SharedPreferences.Editor e = sp.edit();
+        if (!sp.contains("sensitivity") || sp.getFloat("sensitivity", 0f) <= 10.0f) {
+            e.putFloat("sensitivity", DEFAULT_SENSITIVITY);
+            changed = true;
+        }
+        e.putBoolean("v08_sensitivity_migrated", true).apply();
         return changed;
     }
 
