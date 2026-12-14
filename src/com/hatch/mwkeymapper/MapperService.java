@@ -108,14 +108,6 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     private float aimDx;
     private float aimDy;
     private boolean aimFlushScheduled;
-    // v0.17 연속 드래그 조준: 손가락을 붙인 채 마우스 이동만큼 이어 붙입니다.
-    private GestureDescription.StrokeDescription aimStroke;
-    private float aimFingerX;
-    private float aimFingerY;
-    private boolean aimSegmentRunning;
-    private boolean aimEndPending;
-    private int aimSegmentGeneration;
-    private final Runnable aimIdleEndRunnable = () -> { };
 
     private Config.PointDef dragPoint;
 
@@ -155,6 +147,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         Config.migrateSensitivityV07(this);
         Config.migrateSensitivityV08(this);
+        Config.migrateSensitivityV21(this);
         // F3을 몰라도 시작할 수 있게 MW 버튼을 항상 띄워둡니다.
         ensureFloatingButton();
         updateFloatingLabel();
@@ -851,13 +844,13 @@ public class MapperService extends AccessibilityService implements OverlayView.L
 
     private void tapPoint(String id, boolean dropKeyFocus) {
         float[] p = Config.point(this, currentMode(), id);
-        enqueueKey(tapGesture(p[0], p[1], 100), id, dropKeyFocus);
+        enqueueKey(tapGesture(p[0], p[1], 60), id, dropKeyFocus);
     }
 
     /** 길게 눌러야 먹는 버튼용 (조타/고도 등). v0.14: 조준을 오래 막지 않게 200ms. */
     private void tapPointLong(String id) {
         float[] p = Config.point(this, currentMode(), id);
-        enqueueKey(tapGesture(p[0], p[1], 150), id);
+        enqueueKey(tapGesture(p[0], p[1], 100), id);
     }
 
     /**
@@ -876,7 +869,7 @@ public class MapperService extends AccessibilityService implements OverlayView.L
     /** 좌클릭/Space를 누르고 있는 동안의 사격 반복 (조준보다 낮은 우선순위). */
     private void tapFireRepeat() {
         float[] p = Config.point(this, currentMode(), "fire");
-        enqueueFireRepeat(tapGesture(p[0], p[1], 70));
+        enqueueFireRepeat(tapGesture(p[0], p[1], 50));
     }
 
     private void swipe(float x1, float y1, float x2, float y2, long durationMs, String tag) {
@@ -953,9 +946,8 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         }
         aimDx = 0;
         aimDy = 0;
-        float sens = Config.sensitivity(this);
-        double accel = 0.85 + 0.90 * Math.min(1.0, len / 70.0);
-        double gain = 3.2 * sens * accel;
+        // v0.21: 감도 = 실효 배율. 가속 없이 움직인 만큼만 돌아갑니다.
+        double gain = Config.sensitivity(this);
         float dx = (float) (rawDx * gain * (Config.invertX(this) ? -1f : 1f));
         float dy = (float) (rawDy * gain * (Config.invertY(this) ? -1f : 1f));
         Point s = screenSize();
@@ -990,8 +982,31 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         if (state != State.PLAY) {
             return;
         }
-        // 휠 위: 무기1, 휠 아래: 무기2
-        tapPoint(delta > 0 ? "weapon1" : "weapon2", false);
+        // v0.21: 휠은 무기 전환이 아니라 줌입니다. 게임 기본 휠 줌을
+        // 오버레이가 가로채므로, 두 손가락 핀치로 줌을 재현합니다.
+        // 휠 위 = 확대(벌리기), 휠 아래 = 축소(모으기).
+        pinchZoom(delta > 0);
+    }
+
+    private void pinchZoom(boolean zoomIn) {
+        Point s = screenSize();
+        float cx = s.x * 0.50f;
+        float cy = s.y * 0.50f;
+        float near = s.x * 0.06f;
+        float far = s.x * 0.16f;
+        float from = zoomIn ? near : far;
+        float to = zoomIn ? far : near;
+        Path left = new Path();
+        left.moveTo(cx - from, cy);
+        left.lineTo(cx - to, cy);
+        Path right = new Path();
+        right.moveTo(cx + from, cy);
+        right.lineTo(cx + to, cy);
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(left, 0, 120))
+                .addStroke(new GestureDescription.StrokeDescription(right, 0, 120))
+                .build();
+        enqueueKey(g, "wheelZoom", false);
     }
 
     @Override
@@ -1309,6 +1324,6 @@ public class MapperService extends AccessibilityService implements OverlayView.L
         float cx = c[0] * s.x;
         float cy = c[1] * s.y;
         float radius = s.x * 0.075f;
-        swipe(cx, cy, cx + dx * radius, cy + dy * radius, 140, "heliJoystick");
+        swipe(cx, cy, cx + dx * radius, cy + dy * radius, 100, "heliJoystick");
     }
 }

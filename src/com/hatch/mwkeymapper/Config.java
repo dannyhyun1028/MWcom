@@ -118,8 +118,9 @@ public final class Config {
         prefs(ctx).edit().putString("mode", mode).apply();
     }
 
-    /** v0.8 기본 마우스 감도. v0.7 기본 4.5에서 약 4배 상향(실효 수십 배). */
-    public static final float DEFAULT_SENSITIVITY = 18.0f;
+    /** v0.21 기본 마우스 감도 = 실효 배율 그대로. v0.20까지는 여기에
+     * 3.2배와 가속이 더 붙어 실효 50~100배라 정확도가 없었습니다. */
+    public static final float DEFAULT_SENSITIVITY = 5.0f;
 
     public static float sensitivity(Context ctx) {
         return prefs(ctx).getFloat("sensitivity", DEFAULT_SENSITIVITY);
@@ -184,6 +185,17 @@ public final class Config {
             }
         }
         e.putBoolean("v07_movement_forced", true).apply();
+        return true;
+    }
+
+    /** v0.21 1회 마이그레이션: 감도를 새 기준 기본값 5.0으로 맞춥니다. */
+    public static boolean migrateSensitivityV21(Context ctx) {
+        SharedPreferences sp = prefs(ctx);
+        if (sp.getBoolean("v21_sensitivity_migrated", false)) {
+            return false;
+        }
+        sp.edit().putFloat("sensitivity", DEFAULT_SENSITIVITY)
+                .putBoolean("v21_sensitivity_migrated", true).apply();
         return true;
     }
 

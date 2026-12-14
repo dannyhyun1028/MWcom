@@ -174,6 +174,7 @@ public class MainActivity extends Activity {
 
         Config.migrateSensitivityV07(this);
         Config.migrateSensitivityV08(this);
+        Config.migrateSensitivityV21(this);
         sensText = new TextView(this);
         sensText.setPadding(0, dp(14), 0, 0);
         root.addView(sensText);
